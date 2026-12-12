@@ -1,5 +1,8 @@
 package com.twilight.claims.manager;
 
+import com.twilight.claims.TwilightClaims;
+import com.twilight.claims.api.ClaimOperationException;
+import com.twilight.claims.network.NetworkClaimsService;
 import com.twilight.claims.config.ClaimsConfig;
 import com.twilight.claims.placeholder.PlaceholderResolver;
 import com.twilight.claims.wg.WGHook;
@@ -30,7 +33,13 @@ public class ClaimManager {
         this.placeholders = placeholders;
     }
 
+    private NetworkClaimsService network() {
+        TwilightClaims plugin = TwilightClaims.getInstance();
+        return plugin == null ? null : plugin.getNetwork();
+    }
+
     public long getUsed(Player player) {
+        if (network() != null) return getSnapshot(player).used();
         long used = 0;
         for (var region : wg.getRegionsOwnedBy(player)) {
             long area = wg.getArea(region);
@@ -41,6 +50,7 @@ public class ClaimManager {
     }
 
     public long getTotal(Player player) {
+        if (network() != null) return getSnapshot(player).total();
         int purchased = getPurchasedPoints(player);
         int hoursPlayed = getHoursPlayed(player);
 
@@ -72,6 +82,11 @@ public class ClaimManager {
     }
 
     public void refresh(Player player) {
+        var service = network();
+        if (service != null) {
+            service.refresh(player);
+            return;
+        }
         int purchased = getPurchasedPoints(player);
         int hours = getHoursPlayed(player);
         int perHour = getPointsPerHourFromGroup(player);
@@ -81,6 +96,8 @@ public class ClaimManager {
 
     public PointsSnapshot getSnapshot(Player player) {
         UUID id = player.getUniqueId();
+        if (network() != null) return getCachedSnapshot(id).orElseThrow(() ->
+                new ClaimOperationException(ClaimOperationException.Reason.INVALID_STATE, "Network points are loading"));
         PointsSnapshot snapshot = snapshots.get(id);
         if (snapshot == null && Bukkit.isPrimaryThread()) {
             refresh(player);
@@ -91,9 +108,14 @@ public class ClaimManager {
 
     public void forget(Player player) {
         snapshots.remove(player.getUniqueId());
+        var service = network();
+        if (service != null) service.forget(player.getUniqueId());
     }
 
     public Optional<PointsSnapshot> getCachedSnapshot(UUID player) {
+        var service = network();
+        if (service != null) return service.cachedPoints(player)
+                .map(p -> new PointsSnapshot(p.used(), p.total(), p.purchased(), p.hoursPlayed(), p.perHour()));
         return Optional.ofNullable(snapshots.get(player));
     }
 

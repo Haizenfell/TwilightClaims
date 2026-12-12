@@ -13,7 +13,6 @@ import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.Player;
 import org.bukkit.scheduler.BukkitTask;
 
-import java.util.EnumMap;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -28,11 +27,6 @@ public class RegionVisualizer {
     private static final int MAX_EDGE_SAMPLES = 4096;
 
     private final TwilightClaims plugin;
-    private final Material cornerMaterial;
-    private final Material extendMaterial;
-    private final Material selectedCornerMaterial;
-    private final Material cornerMaterialError;
-    private final Material extendMaterialError;
     private final BoundaryStyle defaultStyle;
     private final double maxDistance;
     private final double maxDistanceSq;
@@ -40,19 +34,18 @@ public class RegionVisualizer {
     private final int edgeThreshold;
     private final int stepSmall;
     private final int stepBig;
-    private final Map<Material, BlockData> blockData = new EnumMap<>(Material.class);
+    private final Map<String, BlockData> blockData = new HashMap<>();
     private final Map<UUID, View> views = new HashMap<>();
     private final Map<String, String> warnedStyles = new HashMap<>();
 
     public RegionVisualizer(TwilightClaims plugin) {
         this.plugin = plugin;
-        cornerMaterial = configuredBlock("visual.corner-block", Material.GLOWSTONE);
-        extendMaterial = configuredBlock("visual.extend-block", Material.GOLD_BLOCK);
-        selectedCornerMaterial = configuredBlock("visual.pos1-block", Material.DIAMOND_BLOCK);
-        cornerMaterialError = configuredBlock("visual.corner-block_error", Material.SHROOMLIGHT);
-        extendMaterialError = configuredBlock("visual.extend-block_error", Material.CRIMSON_NYLIUM);
-        defaultStyle = new BoundaryStyle(cornerMaterial, extendMaterial, selectedCornerMaterial,
-                cornerMaterialError, extendMaterialError);
+        defaultStyle = new BoundaryStyle(
+                configuredBlock("visual.corner-block", Material.GLOWSTONE),
+                configuredBlock("visual.extend-block", Material.GOLD_BLOCK),
+                configuredBlock("visual.pos1-block", Material.DIAMOND_BLOCK),
+                configuredBlock("visual.corner-block_error", Material.SHROOMLIGHT),
+                configuredBlock("visual.extend-block_error", Material.CRIMSON_NYLIUM));
 
         double configuredDistance = plugin.getConfig().getDouble("visual.max-distance", 64.0);
         maxDistance = Double.isFinite(configuredDistance) ? configuredDistance : 64.0;
@@ -63,21 +56,17 @@ public class RegionVisualizer {
         stepBig = Math.max(1, plugin.getConfig().getInt("visual.edge-step-big", 5));
     }
 
-    private Material configuredBlock(String path, Material fallback) {
+    private String configuredBlock(String path, Material fallback) {
         String name = plugin.getConfig().getString(path, fallback.name());
-        Material material = name == null ? null : Material.matchMaterial(name);
-        if (material == null || !material.isBlock() || material.isAir()) {
-            plugin.getLogger().warning("Invalid block material at " + path + "; using " + fallback);
-            material = fallback;
-        }
+        String state;
         try {
-            blockData.computeIfAbsent(material, Material::createBlockData);
+            state = BoundaryStyle.blockData(name);
         } catch (IllegalArgumentException ex) {
-            plugin.getLogger().warning("Invalid block material at " + path + "; using " + fallback);
-            material = fallback;
-            blockData.computeIfAbsent(material, Material::createBlockData);
+            plugin.getLogger().warning("Invalid block data at " + path + "; using " + fallback);
+            state = BoundaryStyle.blockData(fallback.name());
         }
-        return material;
+        blockData.computeIfAbsent(state, Bukkit::createBlockData);
+        return state;
     }
 
     public BoundaryStyle getDefaultBoundaryStyle() {
@@ -289,8 +278,8 @@ public class RegionVisualizer {
         return views.computeIfAbsent(id, ignored -> new View(player.getWorld().getUID()));
     }
 
-    private Map<Location, Material> render(Player player, List<ProtectedRegion> regions, View view, boolean error) {
-        Map<Location, Material> markers = new LinkedHashMap<>();
+    private Map<Location, String> render(Player player, List<ProtectedRegion> regions, View view, boolean error) {
+        Map<Location, String> markers = new LinkedHashMap<>();
         Location origin = player.getLocation();
         World world = player.getWorld();
         for (ProtectedRegion region : regions) {
@@ -306,11 +295,11 @@ public class RegionVisualizer {
             addCorner(markers, world, max.x(), min.z(), CornerType.MAX_MIN, selected, origin, error, extendX, extendZ, style);
             addCorner(markers, world, max.x(), max.z(), CornerType.MAX_MAX, selected, origin, error, extendX, extendZ, style);
             if ((long) max.x() - min.x() > 6 || (long) max.z() - min.z() > 6) {
-                Material material = error ? style.errorEdge() : style.edge();
-                addEdge(markers, world, min.x(), min.z(), max.x(), min.z(), material, origin);
-                addEdge(markers, world, min.x(), max.z(), max.x(), max.z(), material, origin);
-                addEdge(markers, world, min.x(), min.z(), min.x(), max.z(), material, origin);
-                addEdge(markers, world, max.x(), min.z(), max.x(), max.z(), material, origin);
+                String state = error ? style.errorEdge() : style.edge();
+                addEdge(markers, world, min.x(), min.z(), max.x(), min.z(), state, origin);
+                addEdge(markers, world, min.x(), max.z(), max.x(), max.z(), state, origin);
+                addEdge(markers, world, min.x(), min.z(), min.x(), max.z(), state, origin);
+                addEdge(markers, world, max.x(), min.z(), max.x(), max.z(), state, origin);
             }
             if (selected != null && !error) {
                 int x = selected == CornerType.MIN_MIN || selected == CornerType.MIN_MAX ? min.x() : max.x();
@@ -321,19 +310,19 @@ public class RegionVisualizer {
         return markers;
     }
 
-    private void addCorner(Map<Location, Material> markers, World world, int x, int z, CornerType type,
+    private void addCorner(Map<Location, String> markers, World world, int x, int z, CornerType type,
                            CornerType selected, Location origin, boolean error, boolean extendX, boolean extendZ,
                            BoundaryStyle style) {
-        Material material = error ? style.errorCorner() : selected == type ? style.selectedCorner() : style.corner();
-        addMarker(markers, world, x, z, material, origin, true);
+        String state = error ? style.errorCorner() : selected == type ? style.selectedCorner() : style.corner();
+        addMarker(markers, world, x, z, state, origin, true);
         int dx = type == CornerType.MIN_MIN || type == CornerType.MIN_MAX ? 1 : -1;
         int dz = type == CornerType.MIN_MIN || type == CornerType.MAX_MIN ? 1 : -1;
         if (extendX) addMarker(markers, world, (long) x + dx, z, error ? style.errorEdge() : style.edge(), origin);
         if (extendZ) addMarker(markers, world, x, (long) z + dz, error ? style.errorEdge() : style.edge(), origin);
     }
 
-    private void addEdge(Map<Location, Material> markers, World world, int x1, int z1, int x2, int z2,
-                         Material material, Location origin) {
+    private void addEdge(Map<Location, String> markers, World world, int x1, int z1, int x2, int z2,
+                         String state, Location origin) {
         long dx = (long) x2 - x1;
         long dz = (long) z2 - z1;
         long length = Math.abs(dx) + Math.abs(dz);
@@ -352,7 +341,7 @@ public class RegionVisualizer {
         int samples = 0;
         for (long i = first; i <= last && samples < MAX_EDGE_SAMPLES && markers.size() < MAX_MARKERS;
              i += step, samples++) {
-            addMarker(markers, world, x1 + sx * i, z1 + sz * i, material, origin);
+            addMarker(markers, world, x1 + sx * i, z1 + sz * i, state, origin);
         }
     }
 
@@ -361,13 +350,13 @@ public class RegionVisualizer {
         return ((positiveStart - 1) / Math.max(1, step) + 1) * Math.max(1, step);
     }
 
-    private void addMarker(Map<Location, Material> markers, World world, long x, long z,
-                           Material material, Location origin) {
-        addMarker(markers, world, x, z, material, origin, false);
+    private void addMarker(Map<Location, String> markers, World world, long x, long z,
+                           String state, Location origin) {
+        addMarker(markers, world, x, z, state, origin, false);
     }
 
-    private void addMarker(Map<Location, Material> markers, World world, long x, long z,
-                           Material material, Location origin, boolean corner) {
+    private void addMarker(Map<Location, String> markers, World world, long x, long z,
+                           String state, Location origin, boolean corner) {
         if (markers.size() >= MAX_MARKERS || x < Integer.MIN_VALUE || x > Integer.MAX_VALUE
                 || z < Integer.MIN_VALUE || z > Integer.MAX_VALUE) return;
         double dx = origin.getX() - x;
@@ -378,8 +367,8 @@ public class RegionVisualizer {
         if (onlyLoadedChunks && !world.isChunkLoaded(blockX >> 4, blockZ >> 4)) return;
         int y = world.getHighestBlockYAt(blockX, blockZ);
         Location location = new Location(world, blockX, y, blockZ);
-        if (corner) markers.put(location, material);
-        else markers.putIfAbsent(location, material);
+        if (corner) markers.put(location, state);
+        else markers.putIfAbsent(location, state);
     }
 
     private void refreshOnline(UUID id, View view) {
@@ -388,14 +377,14 @@ public class RegionVisualizer {
     }
 
     private void refresh(Player player, View view) {
-        Map<Location, Material> next = new LinkedHashMap<>(view.normal);
+        Map<Location, String> next = new LinkedHashMap<>(view.normal);
         next.putAll(view.error);
         for (Location location : view.rendered.keySet()) {
             if (!next.containsKey(location)) restore(player, location);
         }
         for (var marker : next.entrySet()) {
-            if (marker.getValue() != view.rendered.get(marker.getKey())) {
-                player.sendBlockChange(marker.getKey(), blockData.computeIfAbsent(marker.getValue(), Material::createBlockData));
+            if (!marker.getValue().equals(view.rendered.get(marker.getKey()))) {
+                player.sendBlockChange(marker.getKey(), blockData.computeIfAbsent(marker.getValue(), Bukkit::createBlockData));
             }
         }
         view.rendered = next;
@@ -452,9 +441,9 @@ public class RegionVisualizer {
 
     private static final class View {
         private final UUID worldId;
-        private Map<Location, Material> normal = new LinkedHashMap<>();
-        private Map<Location, Material> error = new LinkedHashMap<>();
-        private Map<Location, Material> rendered = new LinkedHashMap<>();
+        private Map<Location, String> normal = new LinkedHashMap<>();
+        private Map<Location, String> error = new LinkedHashMap<>();
+        private Map<Location, String> rendered = new LinkedHashMap<>();
         private List<ProtectedRegion> normalRegions = List.of();
         private List<ProtectedRegion> errorRegions = List.of();
         private BukkitTask normalClear;

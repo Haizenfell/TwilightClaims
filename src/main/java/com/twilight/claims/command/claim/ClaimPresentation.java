@@ -24,7 +24,7 @@ public final class ClaimPresentation {
         String z = centerCoordinate(region.getMinimumPoint().z(), region.getMaximumPoint().z());
         String area = String.valueOf(wg.getArea(region));
         return text -> text.replace("%id%", name).replace("%region%", name)
-                .replace("%owner%", owner.getName()).replace("%world%", world)
+                .replace("%owner%", wg.getOwnerDisplayName(region)).replace("%world%", world)
                 .replace("%x%", x).replace("%z%", z).replace("%area%", area);
     }
 }

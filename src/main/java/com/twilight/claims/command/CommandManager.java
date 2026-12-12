@@ -82,7 +82,11 @@ public class CommandManager implements CommandExecutor, TabCompleter {
         }
 
         String perm = claimSubCommands.get(sub);
-        if (!player.hasPermission(perm)) {
+        boolean deletionToken = args.length == 2 && (sub.equals("unclaim") || sub.equals("confirm") || sub.equals("cancel"));
+        boolean linkedDelete = args.length == 1 && sub.equals("unclaim") && isLinkedOwnerHere(player);
+        boolean linkedRead = (sub.equals("info") || sub.equals("list")) && !player.hasPermission(perm)
+                && (sub.equals("list") && com.twilight.claims.command.claim.NetworkClaimUi.service() != null || hasLinkedClaim(player));
+        if (!player.hasPermission(perm) && !deletionToken && !linkedDelete && !linkedRead) {
             player.sendMessage(message("no_permission", "§c[⚐] You don't have permission"));
             return true;
         }
@@ -90,6 +94,7 @@ public class CommandManager implements CommandExecutor, TabCompleter {
         boolean validArguments = switch (sub) {
             case "tool", "confirm", "cancel" -> args.length == 2;
             case "list", "unclaim" -> args.length == 1 || args.length == 2;
+            case "points" -> args.length == 1 || (args.length == 2 && com.twilight.claims.command.claim.NetworkClaimUi.service() != null);
             default -> args.length == 1;
         };
         if (!validArguments) {
@@ -108,9 +113,17 @@ public class CommandManager implements CommandExecutor, TabCompleter {
         return true;
     }
 
+    private boolean isLinkedOwnerHere(Player player){
+        return com.twilight.claims.TwilightClaims.getInstance().getLinkedApi().ownsHere(player);
+    }
+    private boolean hasLinkedClaim(Player player){
+        return com.twilight.claims.TwilightClaims.getInstance().getLinkedApi().ownsAny(player.getUniqueId());
+    }
+
     private boolean handleTrust(Player player, String cmdName, String[] args) {
         String perm = mainCommands.get(cmdName);
-        if (!player.hasPermission(perm)) {
+        boolean linkedTrust=isLinkedOwnerHere(player)&&(!cmdName.equals("trustlist")||args.length==0);
+        if (!player.hasPermission(perm)&&!linkedTrust) {
             player.sendMessage(message("no_permission", "§c[⚐] You don't have permission"));
             return true;
         }
@@ -161,7 +174,9 @@ public class CommandManager implements CommandExecutor, TabCompleter {
             if (sub.equals("confirm") || sub.equals("cancel")) continue;
             String perm = entry.getValue();
 
-            if (player.hasPermission(perm) && sub.startsWith(prefix)) {
+            boolean linked=(sub.equals("info")||sub.equals("list"))&&hasLinkedClaim(player)
+                    ||sub.equals("unclaim")&&isLinkedOwnerHere(player);
+            if ((player.hasPermission(perm)||linked) && sub.startsWith(prefix)) {
                 out.add(sub);
             }
         }
@@ -169,7 +184,7 @@ public class CommandManager implements CommandExecutor, TabCompleter {
     }
 
     private List<String> tabTrust(Player player, String name, String[] args) {
-        if (!player.hasPermission(mainCommands.get(name))) {
+        if (!player.hasPermission(mainCommands.get(name))&&!isLinkedOwnerHere(player)) {
             return List.of();
         }
 

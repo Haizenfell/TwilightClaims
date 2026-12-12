@@ -10,11 +10,13 @@ public class TwilightClaimsExpansion extends PlaceholderExpansion {
 
     private final TwilightClaims plugin;
     private final ClaimManager claim;
+    private final String loadingValue;
 
     public TwilightClaimsExpansion(TwilightClaims plugin,
                                    ClaimManager claim) {
         this.plugin = plugin;
         this.claim = claim;
+        this.loadingValue = plugin.getConfig().getString("messages.network_points_loading", "…");
     }
 
     @Override
@@ -49,7 +51,9 @@ public class TwilightClaimsExpansion extends PlaceholderExpansion {
 
         params = params.toLowerCase(Locale.ROOT);
         if (!params.matches("points_(total|used|free|purchased|hours_played|hours|per_hour)(_raw)?")) return null;
-        ClaimManager.PointsSnapshot snapshot = claim.getSnapshot(p);
+        ClaimManager.PointsSnapshot snapshot = plugin.getNetwork() == null
+                ? claim.getSnapshot(p) : claim.getCachedSnapshot(p.getUniqueId()).orElse(null);
+        if (snapshot == null) return loadingValue;
         long used = snapshot.used();
         long total = snapshot.total();
         long free = snapshot.free();

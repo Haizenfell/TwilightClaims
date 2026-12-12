@@ -5,11 +5,13 @@ import com.sk89q.worldguard.protection.regions.ProtectedRegion;
 import com.twilight.claims.TwilightClaims;
 import com.twilight.claims.api.ClaimBounds;
 import com.twilight.claims.api.ClaimKey;
+import com.twilight.claims.command.claim.NetworkClaimUi;
 import com.twilight.claims.api.ClaimOperationException;
 import com.twilight.claims.config.ClaimsConfig;
 import com.twilight.claims.config.Messages;
 import com.twilight.claims.manager.ClaimManager;
-import com.twilight.claims.managed.ManagedRegions;
+import com.twilight.claims.linked.LinkedRegions;
+import com.twilight.claims.api.linked.LinkedClaimAction;
 import com.twilight.claims.visual.RegionVisualizer;
 import com.twilight.claims.wg.ClaimIdentity;
 import com.twilight.claims.wg.WGHook;
@@ -60,13 +62,8 @@ public class ShovelToolListener implements Listener {
         if (event.getItem() == null) return;
         if (!cfg.isShovel(event.getItem())) return;
         if (event.getAction() != Action.RIGHT_CLICK_BLOCK) return;
-
         Player player = event.getPlayer();
         event.setCancelled(true);
-        if (!player.hasPermission("twilight.claim.command.claim")) {
-            sendAction(player, msg.msg("no_permission"));
-            return;
-        }
         UUID id = player.getUniqueId();
         Location click = event.getClickedBlock().getLocation();
 
@@ -91,12 +88,7 @@ public class ShovelToolListener implements Listener {
             return;
         }
 
-        if (!wg.isOwner(player, region)) {
-            visualizer.showError(player, region);
-            sendAction(player, msg.msg(ManagedRegions.isManaged(region) ? "managed_region_locked" : "not_owner"));
-            event.setCancelled(true);
-            return;
-        }
+        if (!canResize(player,region)) return;
 
         BlockVector3 min = region.getMinimumPoint();
         BlockVector3 max = region.getMaximumPoint();
@@ -269,10 +261,13 @@ public class ShovelToolListener implements Listener {
         }
         long delta = newArea - oldArea;
 
-        if (!claim.canExpand(player, delta)) {
+        var linked=LinkedRegions.definition(old).orElse(null);
+        boolean networkPersonal = linked == null && NetworkClaimUi.service() != null;
+        if (!networkPersonal && (linked==null?!claim.canExpand(player,delta):newArea>linked.areaBudget())) {
+            long free = linked == null ? claim.getFree(player) : Math.max(0, linked.areaBudget() - oldArea);
             String text = msg.msg("not_enough_points")
                     .replace("%need%", String.valueOf(delta))
-                    .replace("%free%", String.valueOf(claim.getFree(player)));
+                    .replace("%free%", String.valueOf(free));
             sendAction(player, text);
             return;
         }
@@ -284,13 +279,7 @@ public class ShovelToolListener implements Listener {
         if (pr != null) {
             visualizer.showError(player, pr.getOther());
 
-            String ownerName = pr.getOther().getOwners().getUniqueIds().stream()
-                    .findFirst()
-                    .map(id -> {
-                        String name = Bukkit.getOfflinePlayer(id).getName();
-                        return name == null ? id.toString() : name;
-                    })
-                    .orElse("Unknown");
+            String ownerName = wg.getOwnerDisplayName(pr.getOther());
 
             String text = msg.msg("region_too_close")
                     .replace("%other%", ClaimIdentity.displayName(pr.getOther()))
@@ -304,8 +293,20 @@ public class ShovelToolListener implements Listener {
 
         ProtectedRegion nr;
         try {
-            var updated = TwilightClaims.getInstance().getApi().resizeClaim(new ClaimKey(world.getUID(), old.getId()),
-                    new ClaimBounds(newMin.x(), newMin.y(), newMin.z(), newMax.x(), newMax.y(), newMax.z()), true);
+            ClaimKey key=new ClaimKey(world.getUID(),old.getId());
+            ClaimBounds next=new ClaimBounds(newMin.x(),newMin.y(),newMin.z(),newMax.x(),newMax.y(),newMax.z());
+            if (networkPersonal) {
+                NetworkClaimUi.resize(player, msg, key, next, result -> {
+                    var region = wg.getClaim(result.world(), result.wgId());
+                    if (region == null || !player.getWorld().getUID().equals(result.world())) return;
+                    sendAction(player, formatRegionMessage(msg.msg("moved_corner"), player, region)
+                            .replace("%area%", String.valueOf(result.state().bounds().area())));
+                    visualizer.show(player, region, null);
+                });
+                return;
+            }
+            var updated=linked==null?TwilightClaims.getInstance().getApi().resizeClaim(key,next,true)
+                    :TwilightClaims.getInstance().getLinkedApi().resize(player,key,next);
             nr = wg.getClaim(updated.key().worldId(), updated.key().regionId());
         } catch (ClaimOperationException exception) {
             sendAction(player, msg.msg(exception.getReason() == ClaimOperationException.Reason.CANCELLED
@@ -352,10 +353,12 @@ public class ShovelToolListener implements Listener {
             sendAction(player, msg.msg("no_region"));
             return false;
         }
-        if (!wg.isOwner(player, region)) {
-            sendAction(player, msg.msg(ManagedRegions.isManaged(region) ? "managed_region_locked" : "not_owner"));
-            return false;
+        if(LinkedRegions.isLinked(region)){
+            if(TwilightClaims.getInstance().getLinkedApi().mayUse(player.getUniqueId(),region,LinkedClaimAction.RESIZE))return true;
+            sendAction(player,msg.msg("not_owner"));return false;
         }
+        if(!player.hasPermission("twilight.claim.command.claim")){sendAction(player,msg.msg("no_permission"));return false;}
+        if(!wg.isOwner(player,region)){sendAction(player,msg.msg("not_owner"));return false;}
         return true;
     }
 

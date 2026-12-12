@@ -52,7 +52,7 @@ public class AutoRegionViewListener implements Listener {
 
         List<ProtectedRegion> owned = wg.getAllRegions(player.getWorld()).stream()
                 .filter(wg::isClaim)
-                .filter(region -> wg.isOwner(player, region))
+                .filter(region -> wg.isDisplayOwner(player.getUniqueId(), region))
                 .toList();
 
         if (owned.isEmpty()) {

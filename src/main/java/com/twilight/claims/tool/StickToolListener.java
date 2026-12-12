@@ -35,7 +35,6 @@ public class StickToolListener implements Listener {
         if (!event.hasBlock()) return;
         if (event.getItem() == null) return;
         if (!cfg.isStick(event.getItem())) return;
-
         event.setCancelled(true);
 
         Player player = event.getPlayer();
@@ -55,13 +54,7 @@ public class StickToolListener implements Listener {
             return;
         }
 
-        String owner = region.getOwners().getUniqueIds().stream()
-                .findFirst()
-                .map(id -> {
-                    String name = Bukkit.getOfflinePlayer(id).getName();
-                    return name == null ? id.toString() : name;
-                })
-                .orElse("Unknown");
+        String owner = wg.getOwnerDisplayName(region);
 
         long area = wg.getArea(region);
 
@@ -89,13 +82,7 @@ public class StickToolListener implements Listener {
         Location nearestPoint = wg.getNearestPointInRegion(nearest, origin);
         double dist = wg.distanceToRegion(nearest, origin);
 
-        String owner = nearest.getOwners().getUniqueIds().stream()
-                .findFirst()
-                .map(id -> {
-                    String name = Bukkit.getOfflinePlayer(id).getName();
-                    return name == null ? id.toString() : name;
-                })
-                .orElse("Unknown");
+        String owner = wg.getOwnerDisplayName(nearest);
 
         String arrow = getDirectionArrow(player, nearestPoint);
 

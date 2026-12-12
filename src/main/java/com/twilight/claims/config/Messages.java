@@ -52,9 +52,21 @@ public class Messages {
     }
 
     public String getWorldName(World world) {
-        var names = cfg.getConfigurationSection("world-names");
-        Object configured = names == null ? null : names.getValues(true).get(world.getName());
-        return configured instanceof String name ? color(name) : world.getName();
+        return getWorldName(world.getName());
+    }
+
+    public String getWorldName(String worldName) {
+        return alias("world-names", worldName);
+    }
+
+    public String getServerName(String serverId) {
+        return alias("network.server-names", serverId);
+    }
+
+    private String alias(String section, String key) {
+        var names = cfg.getConfigurationSection(section);
+        Object configured = names == null ? null : names.getValues(true).get(key);
+        return configured instanceof String name ? color(name) : key;
     }
 
     public interface Placeholder {

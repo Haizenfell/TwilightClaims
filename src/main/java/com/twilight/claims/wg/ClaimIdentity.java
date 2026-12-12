@@ -1,6 +1,7 @@
 package com.twilight.claims.wg;
 
 import com.sk89q.worldguard.protection.regions.ProtectedRegion;
+import com.twilight.claims.network.NetworkMarkers;
 
 import java.util.OptionalLong;
 import java.util.Set;
@@ -33,8 +34,16 @@ public final class ClaimIdentity {
         }
     }
 
+    public static OptionalLong numberOf(ProtectedRegion region) {
+        if (region.getOwners().size() == 0) return OptionalLong.empty();
+        var marker = NetworkMarkers.read(region);
+        return marker == null ? numberOf(region.getId()) : OptionalLong.of(marker.number());
+    }
+
     public static String displayName(ProtectedRegion region) {
-        return displayName(region.getId());
+        if(com.twilight.claims.linked.LinkedRegions.isLinked(region))return com.twilight.claims.linked.LinkedRegions.displayName(region);
+        OptionalLong number = numberOf(region);
+        return number.isPresent() ? "claim_" + number.getAsLong() : region.getId();
     }
 
     public static String displayName(String id) {

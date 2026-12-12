@@ -12,7 +12,8 @@ import com.twilight.claims.config.ClaimsConfig;
 import com.twilight.claims.config.Messages;
 import com.twilight.claims.manager.ClaimManager;
 import com.twilight.claims.manager.ClaimOperations;
-import com.twilight.claims.managed.ManagedRegions;
+import com.twilight.claims.linked.LinkedRegions;
+import com.twilight.claims.network.NetworkMarkers;
 import com.twilight.claims.visual.BoundaryStyles;
 import com.twilight.claims.visual.RegionVisualizer;
 import com.twilight.claims.wg.ClaimIdentity;
@@ -117,16 +118,15 @@ public final class DefaultTwilightClaimsApi implements TwilightClaimsApi, AutoCl
     @Override public Optional<Claim> findClaim(UUID owner, long number) {
         checkThread();
         if (number < 1) throw new IllegalArgumentException("Claim number must be positive");
-        return getClaims(owner).stream().filter(claim -> ClaimIdentity.numberOf(claim.key().regionId()).orElse(0) == number).findFirst();
+        return wg.getOwnedClaims(Objects.requireNonNull(owner)).stream()
+                .filter(ref -> ClaimIdentity.numberOf(ref.region()).orElse(0) == number).findFirst().map(this::snapshot);
     }
 
     @Override public boolean isOwner(ClaimKey key, UUID player) {
-        if (ManagedRegions.isManagedId(Objects.requireNonNull(key, "key").regionId())) { checkThread(); return false; }
         return getClaim(key).map(claim -> claim.isOwner(player)).orElse(false);
     }
 
     @Override public boolean isTrusted(ClaimKey key, UUID player) {
-        if (ManagedRegions.isManagedId(Objects.requireNonNull(key, "key").regionId())) { checkThread(); return false; }
         return getClaim(key).map(claim -> claim.isOwner(player) || claim.isMember(player)).orElse(false);
     }
 
@@ -208,19 +208,25 @@ public final class DefaultTwilightClaimsApi implements TwilightClaimsApi, AutoCl
 
     @Override @SuppressWarnings("unchecked") public <T> Optional<T> getFlag(ClaimKey key, Flag<T> flag) {
         checkThread();
-        return Optional.ofNullable((T) freeze(require(key).region().getFlag(Objects.requireNonNull(flag, "flag"))));
+        ProtectedRegion region = require(key).region();
+        Objects.requireNonNull(flag, "flag");
+        return NetworkMarkers.NAME.equals(flag.getName()) ? Optional.empty() : Optional.ofNullable((T) freeze(region.getFlag(flag)));
     }
 
     @Override public Map<Flag<?>, Object> getFlags(ClaimKey key) {
         checkThread();
         Map<Flag<?>, Object> flags = new HashMap<>();
-        require(key).region().getFlags().forEach((flag, value) -> flags.put(flag, freeze(value)));
+        require(key).region().getFlags().forEach((flag, value) -> {
+            if (!NetworkMarkers.NAME.equals(flag.getName())) flags.put(flag, freeze(value));
+        });
         return Map.copyOf(flags);
     }
 
     @Override public <T> Claim setFlag(ClaimKey key, Flag<T> flag, T value) {
         checkThread();
         Objects.requireNonNull(flag, "flag");
+        if (flag.getName().equals(NetworkMarkers.NAME))
+            throw new ClaimOperationException(ClaimOperationException.Reason.INVALID_STATE, "Reserved network identity flag");
         if (flag.getName().equals(BoundaryStyles.flag().getName())) {
             if (value == null) return resetBoundaryStyle(key);
             if (!(value instanceof String encoded)) throw new IllegalArgumentException("Boundary style flag must be a string");
@@ -286,7 +292,7 @@ public final class DefaultTwilightClaimsApi implements TwilightClaimsApi, AutoCl
     }
     @Override public void showOwnedBoundaries(Player viewer) {
         checkThread(); Objects.requireNonNull(viewer, "viewer");
-        visualizer.showListTemporary(viewer, wg.getOwnedClaims(viewer).stream()
+        visualizer.showListTemporary(viewer, wg.getDisplayedOwnedClaims(viewer).stream()
                 .filter(ref -> ref.world().getUID().equals(viewer.getWorld().getUID())).map(WGHook.ClaimRef::region).toList(),
                 Math.clamp(plugin.getConfig().getLong("visual.visual-duration-ticks", 200), 1, Integer.MAX_VALUE));
     }
@@ -294,7 +300,10 @@ public final class DefaultTwilightClaimsApi implements TwilightClaimsApi, AutoCl
     @Override public boolean isVisualizing(Player viewer) { checkThread(); return visualizer.isVisualizing(Objects.requireNonNull(viewer, "viewer")); }
 
     @Override public ClaimPoints getPoints(Player player) {
-        checkThread(); Objects.requireNonNull(player, "player"); points.refresh(player);
+        checkThread(); Objects.requireNonNull(player, "player");
+        if (plugin.getNetwork() != null) return plugin.getNetwork().cachedPoints(player.getUniqueId()).orElseThrow(() ->
+                new ClaimOperationException(ClaimOperationException.Reason.INVALID_STATE, "Network point balance is loading"));
+        points.refresh(player);
         return pointSnapshot(points.getSnapshot(player));
     }
     @Override public Optional<ClaimPoints> getCachedPoints(UUID player) {
@@ -315,6 +324,8 @@ public final class DefaultTwilightClaimsApi implements TwilightClaimsApi, AutoCl
 
     private Claim change(ClaimChangeType type, ClaimKey key, Map<String, Object> changes, Supplier<WGHook.ClaimRef> action) {
         checkThread();
+        if (plugin.getNetwork() != null)
+            throw new ClaimOperationException(ClaimOperationException.Reason.INVALID_STATE, "Network changes require NetworkClaimsApi.submit");
         if (changing) throw new IllegalStateException("Do not mutate claims inside a ClaimPreChangeEvent listener");
         if (key != null) requirePersonal(key);
         Object parent = changes.get("parent");
@@ -366,10 +377,14 @@ public final class DefaultTwilightClaimsApi implements TwilightClaimsApi, AutoCl
 
     private void requirePersonal(ClaimKey key) {
         Objects.requireNonNull(key, "key");
-        if (ManagedRegions.isManagedId(key.regionId())
-                || ManagedRegions.isManaged(wg.getClaim(key.worldId(), key.regionId()))) {
+        ProtectedRegion region = wg.getClaim(key.worldId(), key.regionId());
+        if (plugin.getNetwork() == null && NetworkMarkers.tagged(region))
             throw new ClaimOperationException(ClaimOperationException.Reason.INVALID_STATE,
-                    "This claim is managed by an external controller; use ManagedClaimsApi");
+                    "This claim is registered in the network catalog");
+        if (LinkedRegions.isLinkedId(key.regionId())
+                || LinkedRegions.isLinked(region)) {
+            throw new ClaimOperationException(ClaimOperationException.Reason.INVALID_STATE,
+                    "This claim uses a clan budget; use LinkedClaimsApi");
         }
     }
 

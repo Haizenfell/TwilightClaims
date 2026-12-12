@@ -6,7 +6,6 @@ import com.sk89q.worldguard.protection.flags.StringFlag;
 import com.sk89q.worldguard.protection.flags.registry.FlagConflictException;
 import com.sk89q.worldguard.protection.regions.ProtectedRegion;
 import com.twilight.claims.api.BoundaryStyle;
-import org.bukkit.Material;
 
 import java.util.Objects;
 import java.util.Optional;
@@ -62,14 +61,15 @@ public final class BoundaryStyles {
 
     public static String encode(BoundaryStyle style) {
         Objects.requireNonNull(style, "style");
-        return String.join(",", style.corner().name(), style.edge().name(), style.selectedCorner().name(),
-                style.errorCorner().name(), style.errorEdge().name());
+        return String.join(";", style.corner(), style.edge(), style.selectedCorner(),
+                style.errorCorner(), style.errorEdge());
     }
 
     public static BoundaryStyle decode(String value) {
-        String[] materials = Objects.requireNonNull(value, "value").split(",", -1);
-        if (materials.length != 5) throw new IllegalArgumentException("Boundary style must contain exactly five materials");
-        return new BoundaryStyle(Material.valueOf(materials[0]), Material.valueOf(materials[1]),
-                Material.valueOf(materials[2]), Material.valueOf(materials[3]), Material.valueOf(materials[4]));
+        Objects.requireNonNull(value, "value");
+        // The original material-only flag used commas; block states themselves can contain commas.
+        String[] states = value.split(value.indexOf(';') >= 0 ? ";" : ",", -1);
+        if (states.length != 5) throw new IllegalArgumentException("Boundary style must contain exactly five block states");
+        return new BoundaryStyle(states[0], states[1], states[2], states[3], states[4]);
     }
 }

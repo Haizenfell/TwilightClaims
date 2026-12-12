@@ -3,19 +3,15 @@ package com.twilight.claims;
 import com.twilight.claims.command.ClaimCommand;
 import com.twilight.claims.api.TwilightClaimsApi;
 import com.twilight.claims.api.DefaultTwilightClaimsApi;
-import com.twilight.claims.api.managed.ManagedClaimsApi;
-import com.twilight.claims.api.managed.ManagedLifecycle;
-import com.twilight.claims.api.managed.event.ManagedClaimPersistedEvent;
-import com.twilight.claims.managed.DefaultManagedClaimsApi;
-import com.twilight.claims.managed.ManagedAccessListener;
-import com.twilight.claims.managed.ManagedAdminCommand;
 import com.twilight.claims.command.CommandManager;
 import com.twilight.claims.command.TrustCommand;
 import com.twilight.claims.command.claim.ClaimDeletionService;
 import com.twilight.claims.config.ClaimsConfig;
-import com.twilight.claims.config.ConfigMigration;
 import com.twilight.claims.config.Messages;
 import com.twilight.claims.manager.ClaimManager;
+import com.twilight.claims.network.NetworkClaimsService;
+import com.twilight.claims.network.RegionProjector;
+import com.twilight.claims.api.network.NetworkClaimsApi;
 import com.twilight.claims.placeholder.PlaceholderResolver;
 import com.twilight.claims.placeholder.TwilightClaimsExpansion;
 import com.twilight.claims.tool.ShovelToolListener;
@@ -47,7 +43,11 @@ public class TwilightClaims extends JavaPlugin {
     private TwilightClaimsExpansion expansion;
     private ClaimDeletionService deletions;
     private DefaultTwilightClaimsApi api;
-    private DefaultManagedClaimsApi managedApi;
+    private NetworkClaimsService network;
+    public NetworkClaimsService getNetwork() { return network; }
+    private com.twilight.claims.linked.DefaultLinkedClaimsApi linkedApi;
+
+    public com.twilight.claims.linked.DefaultLinkedClaimsApi getLinkedApi(){return linkedApi;}
 
     public TwilightClaimsApi getApi() {
         if (api == null || !isEnabled()) throw new IllegalStateException("TwilightClaims is not enabled");
@@ -57,6 +57,8 @@ public class TwilightClaims extends JavaPlugin {
     @Override
     public void onLoad() {
         BoundaryStyles.registerFlag();
+        RegionProjector.registerFlag();
+        com.twilight.claims.linked.LinkedRegions.registerFlag();
     }
 
     public static TwilightClaims getInstance() {
@@ -75,7 +77,6 @@ public class TwilightClaims extends JavaPlugin {
     public void onEnable() {
         instance = this;
         saveDefaultConfig();
-        if (ConfigMigration.migrate(getConfig())) saveConfig();
 
         claimsConfig = new ClaimsConfig(this);
         messages = new Messages(this);
@@ -85,28 +86,19 @@ public class TwilightClaims extends JavaPlugin {
         visualizer = new RegionVisualizer(this);
         deletions = new ClaimDeletionService(wgHook, messages, visualizer);
         api = new DefaultTwilightClaimsApi(this, wgHook, claimsConfig, claimManager, visualizer, deletions, messages);
-        managedApi = new DefaultManagedClaimsApi(this, wgHook, claimsConfig);
-        Bukkit.getPluginManager().registerEvents(new ManagedAccessListener(wgHook,
-                managedApi::isAuthorized, managedApi::isProtectionReady, managedApi::hasManagedClaims), this);
-        Bukkit.getPluginManager().registerEvents(new Listener() {
-            @EventHandler
-            public void onManagedPersisted(ManagedClaimPersistedEvent event) {
-                var snapshot = event.getResult().snapshot();
-                var world = Bukkit.getWorld(snapshot.key().worldId());
-                if (world == null) return;
-                try {
-                    if (snapshot.lifecycle() == ManagedLifecycle.DELETED) {
-                        visualizer.clearRegion(world, snapshot.key().regionId());
-                    } else {
-                        var region = wgHook.getClaim(snapshot.key().worldId(), snapshot.key().regionId());
-                        if (region != null) visualizer.refreshRegion(world, region);
-                    }
-                } catch (RuntimeException exception) {
-                    getLogger().warning("Managed state saved, boundary refresh failed: " + exception.getMessage());
-                }
-            }
-        }, this);
-        Objects.requireNonNull(getCommand("claimsmanaged")).setExecutor(new ManagedAdminCommand(managedApi));
+        linkedApi = new com.twilight.claims.linked.DefaultLinkedClaimsApi(this,wgHook,claimsConfig,claimManager,visualizer,messages);
+        if (getConfig().getBoolean("network.enabled")) {
+            network = new NetworkClaimsService(this,wgHook,claimsConfig,claimManager,visualizer);
+            network.start();
+            Bukkit.getServicesManager().register(NetworkClaimsApi.class,network,this,ServicePriority.Normal);
+            Objects.requireNonNull(getCommand("claimsnetwork")).setExecutor(network);
+        } else {
+            Objects.requireNonNull(getCommand("claimsnetwork")).setExecutor((sender,command,label,args) -> {
+                sender.sendMessage("TwilightClaims uses standalone storage on this server.");
+                return true;
+            });
+        }
+        Bukkit.getServicesManager().register(com.twilight.claims.api.linked.LinkedClaimsApi.class,linkedApi,this,ServicePriority.Normal);
         Bukkit.getPluginManager().registerEvents(deletions, this);
 
         Plugin papi = Bukkit.getPluginManager().getPlugin("PlaceholderAPI");
@@ -162,7 +154,6 @@ public class TwilightClaims extends JavaPlugin {
                 () -> Bukkit.getOnlinePlayers().forEach(claimManager::refresh), 1L, 20L);
 
         Bukkit.getServicesManager().register(TwilightClaimsApi.class, api, this, ServicePriority.Normal);
-        Bukkit.getServicesManager().register(ManagedClaimsApi.class, managedApi, this, ServicePriority.Normal);
         getLogger().info("TwilightClaims enabled.");
     }
 
@@ -174,7 +165,11 @@ public class TwilightClaims extends JavaPlugin {
     @Override
     public void onDisable() {
         Bukkit.getServicesManager().unregisterAll(this);
-        if (managedApi != null) managedApi.close();
+        if (network != null) {
+            network.close();
+            network = null;
+        }
+        if (linkedApi != null) linkedApi.close();
         if (api != null) api.close();
         if (deletions != null) deletions.close();
         if (visualizer != null) visualizer.close();

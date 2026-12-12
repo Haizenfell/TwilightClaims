@@ -1,6 +1,30 @@
 claim:
   min-radius: 5
 
+network:
+  enabled: false
+  server-id: ''
+  worlds: [world]
+  server-names:
+    survival-eu: "&aSurvival EU"
+    survival-us: "&bSurvival US"
+  database:
+    url: 'jdbc:mariadb://localhost:3306/twilight_clans?sslMode=verify-full&connectTimeout=3000&socketTimeout=5000'
+    username: twilight_claims
+    password: ''
+    password-env: TWILIGHTCLAIMS_DB_PASSWORD
+    pool-size: 6
+    acquire-timeout-ms: 3000
+    query-timeout-seconds: 3
+  workers:
+    threads: 4
+    queue-capacity: 256
+  delivery:
+    poll-interval-ms: 500
+    batch-size: 32
+    lease-seconds: 30
+    reconcile-interval-seconds: 60
+
 world-names:
   world: "&aOverworld"
   world_nether: "&cNether"
@@ -124,11 +148,11 @@ messages:
   region_too_close: "&c[⚐] Cannot modify claim! Too close to %owner%&c's claim!"
   no_region: "&c[⚐] There is no claim here"
   not_owner: "&c[⚐] You are not the owner of this claim"
-  managed_region_locked: "&c[⚐] This region is managed by another plugin. Use its region controls."
   click_inside_region: "&9[⚐] &7Type &9/claim unclaim &7to delete this claim"
 
   region_create: "&9[⚐] &e%owner% &7/ &a%id% &7created with size &e%area% &7blocks"
   region_delete: "&9[⚐] &e%owner% &7/ &a%id% &7deleted. Freed &e%area% &7claim points"
+  region_delete_clan: "&9[⚐] &7Clan claim &a%id% &7deleted. Area: &e%area% &7blocks²."
 
   region_info:
     - "&9[⚐] &7Claim: &a%id%"
@@ -138,8 +162,28 @@ messages:
 
   trust_add: "&9[⚐] &7Player &e%player% &awas added to trusted for &e%owner% &7/ &a%region%"
   trust_remove: "&9[⚐] &7Player &e%player% &awas removed from trusted for &e%owner% &7/ &a%region%"
+  trust_automatic_member: "&c[⚐] %player% is trusted through clan membership. Manage clan membership to change this access."
   trust_list_header: "&9[⚐] &7Trusted players:"
   trust_list_empty: "&7- Nobody."
+
+  network_unavailable: "&c[⚐] Claim data is temporarily unavailable. Try again shortly."
+  network_clan_unavailable: "&c[⚐] Clan claim data is temporarily unavailable."
+  network_region_conflict: "&c[⚐] The requested area overlaps another protected region."
+  network_state_pending: "&8 [pending]"
+  network_points_loading: "…"
+  network_points_usage: "&c[⚐] Usage: /claim points [positive page number]"
+  network_points_entry: "&7- &a%id% &8| &r%server% &8| &r%world% &8| &e%area% &7points%status%"
+  network_list_entry: "&7- &a%id% &8| &f%x%, %z% &8| &r%world% &8| &r%server% &8| &e%area% &7blocks²%status%"
+  network_delete_confirm:
+    - "&c[⚐] Delete &e%owner% &7/ &a%id%&c?"
+    - "&7Center: &f%x%, %z% &8| &r%world% &8| &r%server%"
+    - "&7Area: &e%area% &7blocks². Claim points are freed after the host confirms deletion."
+    - "&7Confirmation expires in 30 seconds."
+  network_delete_clan_confirm:
+    - "&c[⚐] Delete clan claim &a%id%&c?"
+    - "&7Center: &f%x%, %z% &8| &r%world% &8| &r%server%"
+    - "&7Area: &e%area% &7blocks²."
+    - "&7Confirmation expires in 30 seconds."
 
   claim_list_header: "&9[⚐] &e%owner% &7claims: &8(%page%/%pages%)"
   claim_list_empty: "&7You have no claims"
@@ -156,6 +200,11 @@ messages:
     - "&7Area: &e%area% &7blocks². Claim points freed: &e%area%&7."
     - "&7Confirmation expires in 30 seconds."
   claim_delete_confirm_button: "&c[Confirm deletion]"
+  claim_delete_clan_confirm:
+    - "&c[⚐] Delete clan claim &a%id%&c?"
+    - "&7Center: &f%x%, %z% &8| &r%world%"
+    - "&7Area: &e%area% &7blocks²."
+    - "&7Confirmation expires in 30 seconds."
   claim_delete_confirm_hover: "&cDelete %id% and remove its protection."
   claim_delete_cancel_button: "&a[Cancel]"
   claim_delete_cancelled: "&9[⚐] &7Claim deletion cancelled."
@@ -177,8 +226,3 @@ messages:
 
 actionbar:
   duration-ticks: 100
-
-managed:
-  server-id: ''
-  queue-capacity: 256
-  operation-timeout-seconds: 30

@@ -42,7 +42,14 @@ public class ClaimCommand {
 
     public void handleSubCommand(Player player, String sub, String[] args) {
         switch (sub.toLowerCase(Locale.ROOT)) {
-            case "points" -> pointsCmd.execute(player);
+            case "points" -> {
+                int page = 1;
+                if (args.length == 2) {
+                    try { page = Integer.parseInt(args[1]); }
+                    catch (NumberFormatException invalid) { page = 0; }
+                }
+                pointsCmd.execute(player, page);
+            }
             case "info" -> infoCmd.execute(player);
             case "list" -> listCmd.execute(player, args);
             case "unclaim" -> {

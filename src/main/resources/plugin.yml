@@ -6,9 +6,12 @@ author: Haizenfell
 description: WorldGuard-based claim system.
 
 depend: [WorldGuard, WorldEdit]
-softdepend: [PlaceholderAPI]
+softdepend: [PlaceholderAPI, YourOwnVariables]
 
 commands:
+  claimsnetwork:
+    description: Inspect automatic server registration, claim inventory and network operations.
+    permission: twilight.claim.admin.network
   claim:
     description: Create and manage WorldGuard-backed claims.
   trust:
@@ -17,12 +20,9 @@ commands:
     description: Remove a player from the current claim members.
   trustlist:
     description: Show trusted players for a claim.
-  claimsmanaged:
-    description: Inspect and reconcile externally managed claims.
-    permission: twilight.claim.managed.admin
 
 permissions:
-  twilight.claim.managed.admin:
+  twilight.claim.admin.network:
     default: op
   twilight.claim.command.claim:
     default: op

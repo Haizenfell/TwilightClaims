@@ -11,7 +11,8 @@ import com.twilight.claims.TwilightClaims;
 import com.twilight.claims.api.ClaimBounds;
 import com.twilight.claims.api.ClaimKey;
 import com.twilight.claims.api.ClaimOperationException;
-import com.twilight.claims.managed.ManagedRegions;
+import com.twilight.claims.linked.LinkedRegions;
+import com.twilight.claims.network.ProjectionGuard;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.World;
@@ -47,7 +48,7 @@ public class WGHook {
 
     public boolean isClaim(ProtectedRegion region) {
         return region instanceof ProtectedCuboidRegion
-                && (ClaimIdentity.isClaimId(region.getId()) || ManagedRegions.isManaged(region));
+                && (LinkedRegions.isLinked(region) || region.getOwners().size() > 0 && ClaimIdentity.isClaimId(region.getId()));
     }
 
     public String getDisplayName(ProtectedRegion region) {
@@ -61,7 +62,28 @@ public class WGHook {
     }
 
     public boolean isOwner(UUID owner, ProtectedRegion region) {
-        return isClaim(region) && !ManagedRegions.isManaged(region) && region.getOwners().contains(owner);
+        return isClaim(region) && region.getOwners().contains(owner);
+    }
+
+    /** Presentation ownership is separate from personal claim accounting and mutation authority. */
+    public boolean isDisplayOwner(UUID owner,ProtectedRegion region){
+        return isOwner(owner,region)||LinkedRegions.isLinked(region)
+                &&LinkedRegions.definition(region).map(com.twilight.claims.api.linked.LinkedClaimDefinition::owner).filter(owner::equals).isPresent();
+    }
+
+    public String getOwnerDisplayName(ProtectedRegion region){
+        UUID owner=LinkedRegions.definition(region).map(com.twilight.claims.api.linked.LinkedClaimDefinition::owner)
+                .orElseGet(()->region.getOwners().getUniqueIds().stream().findFirst().orElse(null));
+        if(owner==null)return "Unknown";
+        String name=Bukkit.getOfflinePlayer(owner).getName();return name==null?"Unknown":name;
+    }
+
+    public List<ClaimRef> getDisplayedOwnedClaims(Player player){
+        List<ClaimRef> result=new ArrayList<>();
+        for(World world:Bukkit.getWorlds())for(ProtectedRegion region:getAllRegions(world))
+            if(isClaim(region)&&isDisplayOwner(player.getUniqueId(),region))result.add(new ClaimRef(world,region));
+        result.sort(Comparator.comparing((ClaimRef ref)->getDisplayName(ref.region())).thenComparing(ref->ref.world().getName()));
+        return List.copyOf(result);
     }
 
     public ProtectedRegion getRegionAt(Location location) {
@@ -89,6 +111,7 @@ public class WGHook {
                 .thenComparing(ProtectedRegion::getId);
         return manager.getApplicableRegions(position).getRegions().stream()
                 .filter(ProtectedRegion::isPhysicalArea)
+                .filter(region -> !ProjectionGuard.owned(region))
                 .filter(region -> region.contains(position))
                 .filter(region -> !claimsOnly || isClaim(region))
                 .min(ordering).orElse(null);
@@ -114,11 +137,11 @@ public class WGHook {
         List<ClaimRef> regions = new ArrayList<>();
         for (World world : Bukkit.getWorlds()) {
             for (ProtectedRegion region : getAllRegions(world)) {
-                if (isOwner(owner, region)) regions.add(new ClaimRef(world, region));
+                if (isOwner(owner, region)&&!LinkedRegions.isLinked(region)) regions.add(new ClaimRef(world, region));
             }
         }
         regions.sort(Comparator
-                .comparingLong((ClaimRef ref) -> ClaimIdentity.numberOf(ref.region().getId()).orElse(Long.MAX_VALUE))
+                .comparingLong((ClaimRef ref) -> ClaimIdentity.numberOf(ref.region()).orElse(Long.MAX_VALUE))
                 .thenComparing(ref -> ref.region().getId())
                 .thenComparing(ref -> ref.world().getName(), Comparator.nullsLast(Comparator.naturalOrder())));
         return regions;
@@ -185,7 +208,11 @@ public class WGHook {
 
         ProtectedRegion candidate = new ProtectedCuboidRegion("__claim_check__", newMin, newMax);
         List<ProtectedRegion> candidates = new ArrayList<>();
-        for (ProtectedRegion other : getAllRegions(world).stream()
+        Collection<ProtectedRegion> nearby = ignore == null || rm.getRegion(ignore.getId()) == null
+                ? rm.getApplicableRegions(candidate).getRegions() : getAllRegions(world);
+        for (ProtectedRegion other : nearby.stream()
+                .filter(ProtectedRegion::isPhysicalArea)
+                .filter(other -> !ProjectionGuard.cold(other))
                 .filter(other -> ignore == null || !other.getId().equalsIgnoreCase(ignore.getId()))
                 .sorted(Comparator.comparing(ProtectedRegion::getId)).toList()) {
             if (ignore != null && isDescendant(other, ignore)) {
@@ -209,9 +236,9 @@ public class WGHook {
     }
 
     private static boolean isDescendant(ProtectedRegion region, ProtectedRegion ancestor) {
-        Set<ProtectedRegion> visited = new HashSet<>();
-        for (ProtectedRegion parent = region.getParent(); parent != null && visited.add(parent); parent = parent.getParent()) {
-            if (parent.equals(ancestor)) return true;
+        Set<String> visited = new HashSet<>();
+        for (ProtectedRegion parent = region.getParent(); parent != null && visited.add(parent.getId()); parent = parent.getParent()) {
+            if (parent.getId().equalsIgnoreCase(ancestor.getId())) return true;
         }
         return false;
     }

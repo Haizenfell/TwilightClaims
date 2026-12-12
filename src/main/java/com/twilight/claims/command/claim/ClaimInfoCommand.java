@@ -5,6 +5,10 @@ import com.twilight.claims.config.Messages;
 import com.twilight.claims.manager.ClaimManager;
 import com.twilight.claims.wg.ClaimIdentity;
 import com.twilight.claims.wg.WGHook;
+import com.twilight.claims.api.ClaimKey;
+import com.twilight.claims.api.linked.LinkedClaimsApi;
+import com.twilight.claims.linked.DefaultLinkedClaimsApi;
+import com.twilight.claims.linked.LinkedRegions;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 
@@ -27,18 +31,24 @@ public class ClaimInfoCommand {
             return;
         }
 
+        if(LinkedRegions.isLinked(region)){
+            var definition=LinkedRegions.definition(region).orElse(null);
+            if(definition!=null){
+                var actual=definition.withBounds(DefaultLinkedClaimsApi.bounds(region));
+                msg.sendList(player,"region_info",text->DefaultLinkedClaimsApi.format(text,actual));return;
+            }
+        }
+
         long area = wg.getArea(region);
+        if (NetworkClaimUi.service() != null && claim.getCachedSnapshot(player.getUniqueId()).isEmpty()) {
+            msg.send(player, "network_unavailable", s -> s);
+            return;
+        }
         long used = claim.getUsed(player);
         long total = claim.getTotal(player);
         long free = claim.getFree(player);
 
-        String ownerName = region.getOwners().getUniqueIds().stream()
-                .findFirst()
-                .map(id -> {
-                    String name = Bukkit.getOfflinePlayer(id).getName();
-                    return name == null ? id.toString() : name;
-                })
-                .orElse("Unknown");
+        String ownerName = wg.getOwnerDisplayName(region);
 
         msg.sendList(player, "region_info",
                 s -> s.replace("%id%", ClaimIdentity.displayName(region))

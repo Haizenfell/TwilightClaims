@@ -5,7 +5,7 @@ import java.util.Objects;
 public final class ClaimOperationException extends RuntimeException {
     public enum Reason {
         NOT_FOUND, WORLD_UNAVAILABLE, INVALID_BOUNDS, CONFLICT, NOT_ENOUGH_POINTS,
-        HAS_CHILDREN, SAVE_FAILED, INVALID_OWNER, INVALID_STATE, CANCELLED
+        HAS_CHILDREN, SAVE_FAILED, INVALID_OWNER, INVALID_STATE, CANCELLED, INVALID_INPUT
     }
 
     private final Reason reason;
