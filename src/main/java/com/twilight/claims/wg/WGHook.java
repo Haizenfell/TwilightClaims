@@ -11,7 +11,9 @@ import com.twilight.claims.TwilightClaims;
 import com.twilight.claims.api.ClaimBounds;
 import com.twilight.claims.api.ClaimKey;
 import com.twilight.claims.api.ClaimOperationException;
+import com.twilight.claims.config.ClaimRules;
 import com.twilight.claims.linked.LinkedRegions;
+import com.twilight.claims.network.NetworkMarkers;
 import com.twilight.claims.network.ProjectionGuard;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -49,6 +51,28 @@ public class WGHook {
     public boolean isClaim(ProtectedRegion region) {
         return region instanceof ProtectedCuboidRegion
                 && (LinkedRegions.isLinked(region) || region.getOwners().size() > 0 && ClaimIdentity.isClaimId(region.getId()));
+    }
+
+    public void applyLocalRules(World world, ClaimRules rules, boolean standalone) {
+        RegionManager manager = getManager(world);
+        if (manager == null) return;
+        int changed = 0;
+        for (ProtectedRegion region : manager.getRegions().values()) {
+            if (region.isTransient() || region.getOwners().size() == 0 || !isClaim(region) || NetworkMarkers.tagged(region)) continue;
+            if (LinkedRegions.isLinked(region)) {
+                try {
+                    var definition = LinkedRegions.definition(region).orElse(null);
+                    if (definition == null || !definition.worldId().equals(world.getUID())
+                            || !region.getOwners().contains(definition.owner())) continue;
+                } catch (ClaimOperationException invalid) {
+                    plugin.getLogger().warning("Skipping invalid linked region " + world.getName() + "/" + region.getId());
+                    continue;
+                }
+            } else if (!standalone) continue;
+            if (rules.apply(region)) changed++;
+        }
+        if (changed > 0 && save(world))
+            plugin.getLogger().info("Updated priority and flags for " + changed + " claims in " + world.getName());
     }
 
     public String getDisplayName(ProtectedRegion region) {

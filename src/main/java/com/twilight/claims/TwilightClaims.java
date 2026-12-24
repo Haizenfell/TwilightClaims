@@ -7,6 +7,7 @@ import com.twilight.claims.command.CommandManager;
 import com.twilight.claims.command.TrustCommand;
 import com.twilight.claims.command.claim.ClaimDeletionService;
 import com.twilight.claims.config.ClaimsConfig;
+import com.twilight.claims.config.ClaimRules;
 import com.twilight.claims.config.Messages;
 import com.twilight.claims.manager.ClaimManager;
 import com.twilight.claims.network.NetworkClaimsService;
@@ -25,9 +26,11 @@ import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.world.WorldLoadEvent;
 
 import java.util.Objects;
 
@@ -56,6 +59,7 @@ public class TwilightClaims extends JavaPlugin {
 
     @Override
     public void onLoad() {
+        ClaimRules.registerFlag();
         BoundaryStyles.registerFlag();
         RegionProjector.registerFlag();
         com.twilight.claims.linked.LinkedRegions.registerFlag();
@@ -82,12 +86,14 @@ public class TwilightClaims extends JavaPlugin {
         messages = new Messages(this);
 
         wgHook = new WGHook(this);
+        boolean standalone = !getConfig().getBoolean("network.enabled");
+        Bukkit.getWorlds().forEach(world -> wgHook.applyLocalRules(world, claimsConfig.rules(), standalone));
         claimManager = new ClaimManager(wgHook, claimsConfig, new PlaceholderResolver(this));
         visualizer = new RegionVisualizer(this);
         deletions = new ClaimDeletionService(wgHook, messages, visualizer);
         api = new DefaultTwilightClaimsApi(this, wgHook, claimsConfig, claimManager, visualizer, deletions, messages);
         linkedApi = new com.twilight.claims.linked.DefaultLinkedClaimsApi(this,wgHook,claimsConfig,claimManager,visualizer,messages);
-        if (getConfig().getBoolean("network.enabled")) {
+        if (!standalone) {
             network = new NetworkClaimsService(this,wgHook,claimsConfig,claimManager,visualizer);
             network.start();
             Bukkit.getServicesManager().register(NetworkClaimsApi.class,network,this,ServicePriority.Normal);
@@ -140,6 +146,11 @@ public class TwilightClaims extends JavaPlugin {
         );
 
         Bukkit.getPluginManager().registerEvents(new Listener() {
+            @EventHandler(priority = EventPriority.MONITOR)
+            public void onWorldLoad(WorldLoadEvent event) {
+                wgHook.applyLocalRules(event.getWorld(), claimsConfig.rules(), standalone);
+            }
+
             @EventHandler
             public void onJoin(PlayerJoinEvent event) {
                 claimManager.refresh(event.getPlayer());

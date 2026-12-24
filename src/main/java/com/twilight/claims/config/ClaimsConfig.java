@@ -21,6 +21,7 @@ public class ClaimsConfig {
     private final TwilightClaims plugin;
     private final FileConfiguration cfg;
     private final NamespacedKey toolKey;
+    private final ClaimRules rules;
 
     private ItemStack shovelItem;
     private ItemStack stickItem;
@@ -32,7 +33,12 @@ public class ClaimsConfig {
         this.plugin = plugin;
         this.cfg = plugin.getConfig();
         this.toolKey = new NamespacedKey(plugin, "claim_tool");
+        this.rules = ClaimRules.read(plugin);
         load();
+    }
+
+    public ClaimRules rules() {
+        return rules;
     }
 
     private void load() {

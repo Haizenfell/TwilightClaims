@@ -10,6 +10,7 @@ import com.twilight.claims.api.*;
 import com.twilight.claims.api.event.*;
 import com.twilight.claims.api.network.*;
 import com.twilight.claims.config.ClaimsConfig;
+import com.twilight.claims.config.ClaimRules;
 import com.twilight.claims.linked.LinkedRegions;
 import com.twilight.claims.manager.ClaimManager;
 import com.twilight.claims.manager.ClaimOperations;
@@ -224,16 +225,74 @@ public final class RegionProjector implements Listener, AutoCloseable {
         RegionManager manager = manager(world);
         Stage prior = active.get(operation);
         ProtectedRegion actual = manager.getRegion(address.wgId());
+        if (after != null) after = withLiveFlags(actual, after, world);
         boolean replay = after == null ? actual == null : matches(actual, after, operation, world);
-        if (prior != null && prior.manager == manager && replay) return prior;
+        if (prior != null && prior.manager == manager && replay && Objects.equals(prior.after, after)) return prior;
         if (!replay) {
+            if (before != null && active.containsKey(recoveryId(before)))
+                throw failure(SAVE_FAILED, "The previous revision is still being restored");
             if (before == null && actual != null)
                 throw failure(prior == null ? CONFLICT : INVALID_STATE, "The region identifier is occupied");
+            if (before != null) {
+                NetworkRegion live = withLiveFlags(actual, before, world);
+                if (live != before) {
+                    if (after == null || type == ClaimChangeType.CLEAR_FLAGS)
+                        throw failure(CONFLICT, "The region flags changed after the request");
+                    after = mergeLiveChanges(before, live, after, type == ClaimChangeType.SET_FLAG);
+                    before = live;
+                }
+            }
             if (before != null && !matches(actual, before, null, world))
                 throw failure(INVALID_STATE, "WorldGuard differs from the expected revision of " + address.wgId());
         }
         if (prior != null) prior.retire(manager);
         return apply(world, manager, actual, operation, type, before, after, replay, prior != null, enforcePoints);
+    }
+
+    ClaimStore.Observed observe(NetworkRegion row) {
+        requireMain();
+        World world = Bukkit.getWorld(row.world());
+        ProtectedRegion actual = manager(world).getRegion(row.wgId());
+        String defaults = actual != null && !NetworkMarkers.tagged(actual) ? ClaimRules.previous(actual) : null;
+        return new ClaimStore.Observed(withLiveFlags(actual, row, world), defaults);
+    }
+
+    NetworkRegion preserveLaterEdits(NetworkRegion updated, NetworkRegion observed) {
+        requireMain();
+        NetworkRegion current = observe(observed).region();
+        return current == observed ? updated : mergeLiveChanges(observed, current, updated, false);
+    }
+
+    private static NetworkRegion mergeLiveChanges(NetworkRegion original, NetworkRegion live, NetworkRegion target, boolean checkConflicts) {
+        var old = original.state().flags();
+        var current = live.state().flags();
+        var flags = new HashMap<>(target.state().flags());
+        Set<String> names = new HashSet<>(old.keySet());
+        names.addAll(current.keySet());
+        for (String name : names) {
+            if (Objects.equals(old.get(name), current.get(name))) continue;
+            if (checkConflicts && !Objects.equals(old.get(name), flags.get(name)) && !Objects.equals(current.get(name), flags.get(name)))
+                throw failure(CONFLICT, "WorldGuard flag changed after the request: " + name);
+            if (current.containsKey(name)) flags.put(name, current.get(name));
+            else flags.remove(name);
+        }
+        return target.withState(target.state().withFlags(flags));
+    }
+
+    boolean needsBeforeRepair(NetworkRegion row) {
+        requireMain();
+        if (!"CHANGE_PENDING".equals(row.status()) && !"DELETE_PENDING".equals(row.status())) return false;
+        var world = Bukkit.getWorld(row.world());
+        var actual = manager(world).getRegion(row.wgId());
+        if (!personal(actual)) return false;
+        var marker = NetworkMarkers.read(actual);
+        if (marker == null) return row.revision() == 1;
+        if (!marker.id().equals(row.id()) || marker.revision() > row.revision()) return false;
+        return marker.revision() < row.revision() || active.containsKey(recoveryId(row)) || !rawMatch(actual, row, world);
+    }
+
+    private static UUID recoveryId(NetworkRegion row) {
+        return UUID.nameUUIDFromBytes(("restore:" + row.id() + ":" + row.revision()).getBytes(StandardCharsets.UTF_8));
     }
 
     public Stage reconcile(NetworkRegion row) {
@@ -243,7 +302,7 @@ public final class RegionProjector implements Listener, AutoCloseable {
         ProtectedRegion actual = manager.getRegion(row.wgId());
         boolean deleted = "DELETED".equals(row.status());
         NetworkRegion after = deleted ? null : row;
-        UUID recovery = UUID.nameUUIDFromBytes(("restore:" + row.id() + ":" + row.revision()).getBytes(StandardCharsets.UTF_8));
+        UUID recovery = recoveryId(row);
         Stage prior = active.get(recovery);
         if (deleted && actual == null || !deleted && matches(actual, row, null, world)) {
             if (prior != null) {
@@ -261,7 +320,8 @@ public final class RegionProjector implements Listener, AutoCloseable {
                         || !rawMatch(actual, row, world) || row.revision() != 1)
                     throw failure(INVALID_STATE, "An unmarked region occupies " + row.wgId());
             } else if (!marker.id().equals(row.id()) || marker.revision() > row.revision()
-                    || !deleted && marker.revision() == row.revision() && !rawMatch(actual, row, world)) {
+                    || !deleted && marker.revision() == row.revision() && !rawMatch(actual, row, world)
+                    && !onlyPriorityDiffers(actual, row, world, marker)) {
                 throw failure(INVALID_STATE, "WorldGuard has a conflicting region or revision at " + row.wgId());
             }
         }
@@ -401,6 +461,25 @@ public final class RegionProjector implements Listener, AutoCloseable {
                 && rawMatch(actual, row, world);
     }
 
+    private static NetworkRegion withLiveFlags(ProtectedRegion actual, NetworkRegion row, World world) {
+        if (!(actual instanceof ProtectedCuboidRegion) || actual.isTransient() || !personal(actual)) return row;
+        var marker = NetworkMarkers.read(actual);
+        if (marker == null || !marker.id().equals(row.id()) || marker.revision() != row.revision()
+                || marker.number() != row.number() || !soleOwner(actual).equals(row.owner())) return row;
+        RegionState live = read(row.server(), world, actual);
+        if (live.flags().equals(row.state().flags())) return row;
+        if (!live.withFlags(row.state().flags()).withPriority(row.state().priority()).equals(row.state()))
+            throw failure(INVALID_STATE, "WorldGuard changed more than flags at " + row.wgId());
+        RegionData.validateFlags(live.flags());
+        return row.withState(row.state().withFlags(live.flags()));
+    }
+
+    private static boolean onlyPriorityDiffers(ProtectedRegion actual, NetworkRegion row, World world, NetworkMarkers.Marker marker) {
+        return marker.number() == row.number() && actual instanceof ProtectedCuboidRegion && !LinkedRegions.isLinked(actual)
+                && soleOwner(actual).equals(row.owner())
+                && RegionData.sameState(read(row.server(), world, actual).withPriority(row.state().priority()), row.state());
+    }
+
     private static boolean rawMatch(ProtectedRegion actual, NetworkRegion row, World world) {
         return actual instanceof ProtectedCuboidRegion && !LinkedRegions.isLinked(actual)
                 && soleOwner(actual).equals(row.owner())
@@ -468,7 +547,7 @@ public final class RegionProjector implements Listener, AutoCloseable {
             for (String name : names) {
                 if (!Objects.equals(before.state().flags().get(name), after.state().flags().get(name))) {
                     changes.put("flag", name);
-                    var flag = com.sk89q.worldguard.WorldGuard.getInstance().getFlagRegistry().get(name);
+                    var flag = RegionData.flag(name);
                     Object value = next.getFlag(flag);
                     if (value != null) changes.put("value", value);
                     break;
@@ -537,20 +616,31 @@ public final class RegionProjector implements Listener, AutoCloseable {
         }
 
         public void verify() {
+            verify(false);
+        }
+
+        Map<String, String> confirmedFlags() {
+            verify();
+            return after == null ? null : after.state().flags();
+        }
+
+        private void verify(boolean allowLaterFlags) {
             requireMain();
             if (detached) throw failure(WORLD_UNAVAILABLE, "World unloaded before the operation could be confirmed");
             if (needsFlush && !flushed) throw failure(SAVE_FAILED, "WorldGuard has not confirmed the write");
             if (Bukkit.getWorld(address.world()) != world || wg.getManager(world) != manager)
                 throw failure(WORLD_UNAVAILABLE, "World changed before the operation could be confirmed");
             ProtectedRegion actual = manager.getRegion(address.wgId());
-            if (after == null ? actual != null : !matches(actual, after, needsFlush && !recovery ? operation : null, world))
-                throw failure(INVALID_STATE, "Projection changed before the operation could be confirmed");
+            UUID expectedOperation = needsFlush && !recovery ? operation : null;
+            if (after == null ? actual == null : matches(actual, after, expectedOperation, world)) return;
+            if (allowLaterFlags && after != null && matches(actual, withLiveFlags(actual, after, world), expectedOperation, world)) return;
+            throw failure(INVALID_STATE, "Projection changed before the operation could be confirmed");
         }
 
         public void committed() {
             requireMain();
             if (complete) return;
-            verify();
+            verify(true);
             guards.forEach(guard -> guard.remove(manager));
             active.remove(operation, this);
             complete = true;

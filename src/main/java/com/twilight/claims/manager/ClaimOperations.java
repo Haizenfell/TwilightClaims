@@ -2,7 +2,6 @@ package com.twilight.claims.manager;
 
 import com.sk89q.worldedit.math.BlockVector3;
 import com.sk89q.worldguard.domains.DefaultDomain;
-import com.sk89q.worldguard.WorldGuard;
 import com.sk89q.worldguard.protection.flags.Flag;
 import com.sk89q.worldguard.protection.managers.RegionManager;
 import com.sk89q.worldguard.protection.managers.RemovalStrategy;
@@ -14,6 +13,7 @@ import com.twilight.claims.api.ClaimOperationException;
 import com.twilight.claims.api.BoundaryStyle;
 import com.twilight.claims.config.ClaimsConfig;
 import com.twilight.claims.linked.LinkedRegions;
+import com.twilight.claims.network.RegionData;
 import com.twilight.claims.wg.ClaimIdentity;
 import com.twilight.claims.wg.WGHook;
 import com.twilight.claims.visual.BoundaryStyles;
@@ -83,6 +83,7 @@ public final class ClaimOperations {
         if (enforcePoints) checkPoints(owner, area(bounds));
         region.getOwners().addPlayer(owner);
         if (style != null) BoundaryStyles.set(region, style);
+        config.rules().apply(region);
         manager.addRegion(region);
         if (!wg.save(world)) {
             manager.removeRegion(region.getId(), RemovalStrategy.UNSET_PARENT_IN_CHILDREN);
@@ -152,7 +153,7 @@ public final class ClaimOperations {
     public <T> WGHook.ClaimRef setFlag(ClaimKey key, Flag<T> flag, T value) {
         checkThread();
         Objects.requireNonNull(flag, "flag");
-        if (WorldGuard.getInstance().getFlagRegistry().get(flag.getName()) != flag) {
+        if (RegionData.flag(flag.getName()) != flag) {
             throw failure(INVALID_STATE, "The flag must be registered with WorldGuard: " + flag.getName());
         }
         T copiedValue = null;
@@ -168,14 +169,23 @@ public final class ClaimOperations {
             }
         }
         T storedValue = copiedValue;
+        if (RegionData.reserved(flag.getName()) || config.rules().conflicts(flag, storedValue))
+            throw failure(INVALID_INPUT, "TwilightClaims controls WorldGuard flag " + flag.getName());
         return mutate(key, region -> region.setFlag(flag, storedValue));
     }
 
     public WGHook.ClaimRef clearFlags(ClaimKey key) {
-        return mutate(key, region -> region.setFlags(java.util.Map.of()));
+        return mutate(key, region -> {
+            Map<Flag<?>, Object> retained = new HashMap<>(region.getFlags());
+            retained.keySet().removeIf(flag -> !RegionData.reserved(flag.getName()));
+            region.setFlags(retained);
+            config.rules().reset(region);
+        });
     }
 
     public WGHook.ClaimRef setPriority(ClaimKey key, int priority) {
+        if (priority != config.rules().priority())
+            throw failure(INVALID_INPUT, "TwilightClaims controls claim.priority");
         return mutate(key, region -> region.setPriority(priority));
     }
 
@@ -235,6 +245,7 @@ public final class ClaimOperations {
         List<ProtectedRegion> children = manager.getRegions().values().stream()
                 .filter(region -> original.equals(region.getParent())).toList();
         boolean renamed = !replacement.getId().equals(original.getId());
+        config.rules().apply(replacement);
         manager.addRegion(replacement);
         if (renamed) {
             try {

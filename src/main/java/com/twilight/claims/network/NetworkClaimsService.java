@@ -5,6 +5,7 @@ import com.twilight.claims.api.ClaimKey;
 import com.twilight.claims.api.ClaimPoints;
 import com.twilight.claims.api.network.*;
 import com.twilight.claims.config.ClaimsConfig;
+import com.twilight.claims.config.ClaimRules;
 import com.twilight.claims.manager.ClaimManager;
 import com.twilight.claims.visual.RegionVisualizer;
 import com.twilight.claims.wg.WGHook;
@@ -31,6 +32,7 @@ public final class NetworkClaimsService implements NetworkClaimsApi, CommandExec
     private record CachedUsage(ClaimStore.Usage value, long sampled) {}
     final TwilightClaims plugin;
     final NetworkSettings settings;
+    final ClaimRules rules;
     final RegionProjector projector;
     final NetworkHost host;
     private final ClaimManager points;
@@ -45,6 +47,7 @@ public final class NetworkClaimsService implements NetworkClaimsApi, CommandExec
     public NetworkClaimsService(TwilightClaims plugin, WGHook wg, ClaimsConfig config, ClaimManager points, RegionVisualizer visualizer) {
         this.plugin = plugin;
         this.points = points;
+        rules = config.rules();
         settings = NetworkSettings.read(Objects.requireNonNull(plugin.getConfig().getConfigurationSection("network")));
         queries = new ThreadPoolExecutor(settings.threads(),settings.threads(),0,TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(settings.queueCapacity()), task -> thread(task,"queries"),new ThreadPoolExecutor.AbortPolicy());

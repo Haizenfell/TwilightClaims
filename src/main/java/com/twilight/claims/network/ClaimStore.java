@@ -7,6 +7,7 @@ import com.google.gson.JsonObject;
 import com.twilight.claims.api.ClaimChangeType;
 import com.twilight.claims.api.network.NetworkRegion;
 import com.twilight.claims.api.network.RegionState;
+import com.twilight.claims.config.ClaimRules;
 import javax.sql.DataSource;
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -28,6 +29,8 @@ public final class ClaimStore {
     public record Usage(long used, long version) {}
     public record QueueStats(long pending, long running, long overdueMillis, long expiredLeases) {}
     public record Node(String server, UUID dataset, UUID boot, long generation) {}
+    record Hosted(NetworkRegion region, String defaults) {}
+    record Observed(NetworkRegion region, String defaults) {}
 
     public static final class StoreException extends RuntimeException {
         private final String code;
@@ -36,17 +39,24 @@ public final class ClaimStore {
         public String code() { return code; }
     }
 
-    private static final int SCHEMA_VERSION = 4;
+    static final String CONFIG_CONFLICT = "CONFIG_CONFLICT";
+    private static final int SCHEMA_VERSION = 5;
     private static final String NOW = "CURRENT_TIMESTAMP(3)";
     private static final String EXPIRY = "TIMESTAMPADD(SECOND,?," + NOW + ")";
     private final Gson json = new Gson();
     private final DataSource source;
     private final int timeout;
+    private final ClaimRules rules;
 
     public ClaimStore(DataSource source, int queryTimeoutSeconds) {
+        this(source, queryTimeoutSeconds, null);
+    }
+
+    ClaimStore(DataSource source, int queryTimeoutSeconds, ClaimRules rules) {
         this.source = Objects.requireNonNull(source);
         if (queryTimeoutSeconds < 1) throw new IllegalArgumentException("Invalid query timeout");
         timeout = queryTimeoutSeconds;
+        this.rules = rules;
     }
 
     public void initialize() {
@@ -273,14 +283,61 @@ public final class ClaimStore {
     }
 
     public List<NetworkRegion> hosted(String server, UUID world, UUID after, int limit) {
+        return hostedPage(server, world, after, limit).stream().map(Hosted::region).toList();
+    }
+
+    List<Hosted> hostedPage(String server, UUID world, UUID after, int limit) {
         if (limit < 1 || limit > 1000) throw error("INVALID_PAGE");
         return read(c -> {
-            List<NetworkRegion> result = new ArrayList<>();
-            try (var p = query(c, "SELECT snapshot FROM twclaims_claims WHERE server_id=? AND world_id=? AND claim_id>? ORDER BY claim_id LIMIT ?", server, world, after == null ? "" : after.toString(), limit); var r = p.executeQuery()) {
-                while (r.next()) result.add(decode(r.getString(1)));
+            List<Hosted> result = new ArrayList<>();
+            try (var p = query(c, "SELECT snapshot,flag_defaults FROM twclaims_claims WHERE server_id=? AND world_id=? AND claim_id>? ORDER BY claim_id LIMIT ?", server, world, after == null ? "" : after.toString(), limit); var r = p.executeQuery()) {
+                while (r.next()) result.add(new Hosted(decode(r.getString(1)), r.getString(2)));
             }
             return List.copyOf(result);
         });
+    }
+
+    List<NetworkRegion> applyRules(Node node, List<Hosted> verified, Map<UUID, Observed> observed) {
+        if (rules == null) return List.of();
+        Map<Hosted, ClaimRules.Applied> changes = new LinkedHashMap<>();
+        Set<UUID> owners = new TreeSet<>(Comparator.comparing(UUID::toString));
+        for (Hosted hosted : verified) {
+            NetworkRegion row = hosted.region();
+            if (!node.server().equals(row.server()) || !"ACTIVE".equals(row.status())) continue;
+            Observed live = observed.get(row.id());
+            if (live == null) continue;
+            String previous = hosted.defaults() == null ? live.defaults() : hosted.defaults();
+            var applied = rules.existing(live.region().state(), previous, row.state());
+            if (applied.state().equals(row.state()) && applied.defaults().equals(hosted.defaults())) continue;
+            changes.put(hosted, applied);
+            owners.add(row.owner());
+        }
+        if (changes.isEmpty()) return List.of();
+        return write(c -> {
+            requireNode(c, node);
+            lockOwners(c, owners);
+            List<NetworkRegion> changed = new ArrayList<>();
+            Set<UUID> changedOwners = new HashSet<>();
+            for (var entry : changes.entrySet()) {
+                Hosted hosted = entry.getKey();
+                NetworkRegion row = hosted.region();
+                if (!row.equals(getClaim(c, row.id(), true))) continue;
+                var applied = entry.getValue();
+                if (!applied.defaults().equals(hosted.defaults())) saveDefaults(c, row.id(), applied.defaults());
+                if (applied.state().equals(row.state())) continue;
+                NetworkRegion updated = region(row, row.owner(), row.number(), Math.addExact(row.revision(), 1),
+                        row.wgId(), applied.state(), "ACTIVE");
+                saveClaim(c, updated, null);
+                changed.add(updated);
+                changedOwners.add(updated.owner());
+            }
+            bump(c, changedOwners);
+            return List.copyOf(changed);
+        });
+    }
+
+    private void saveDefaults(Connection c, UUID claim, String defaults) throws SQLException {
+        update(c, "UPDATE twclaims_claims SET flag_defaults=? WHERE claim_id=?", defaults, claim);
     }
 
     public Page list(UUID owner, int offset, int limit) {
@@ -336,10 +393,10 @@ public final class ClaimStore {
             }
             Savepoint receipt = c.setSavepoint();
             try {
-                return reserve(c, change, desired, kind, totalPoints);
+                return reserve(c, change, desired, kind, totalPoints, origin.server().equals(desired.server()));
             } catch (StoreException declined) {
                 if (!Set.of("UNKNOWN_NODE", "UNKNOWN_WORLD", "INSTANCE_CONFLICT", "NOT_FOUND", "STALE_REVISION",
-                        "INVALID_OWNER", "INVALID_STATE", "NOT_ENOUGH_POINTS").contains(declined.code())) throw declined;
+                        "INVALID_OWNER", "INVALID_STATE", "INVALID_INPUT", "NOT_ENOUGH_POINTS").contains(declined.code())) throw declined;
                 c.rollback(receipt);
                 update(c, "UPDATE twclaims_jobs SET status='REJECTED',detail=? WHERE operation_id=?", declined.code(), change.operation());
                 return getJob(c, change.operation(), false);
@@ -347,7 +404,7 @@ public final class ClaimStore {
         });
     }
 
-    private Job reserve(Connection c, Change change, NetworkRegion desired, ClaimChangeType kind, long totalPoints) throws SQLException {
+    private Job reserve(Connection c, Change change, NetworkRegion desired, ClaimChangeType kind, long totalPoints, boolean local) throws SQLException {
         if (!"1".equals(scalar(c, "SELECT enrolled FROM twclaims_nodes WHERE server_id=?", desired.server()))) throw error("UNKNOWN_NODE");
         NetworkRegion hint = getClaim(c, desired.id(), false);
         Set<UUID> owners = owners(hint, desired);
@@ -368,8 +425,13 @@ public final class ClaimStore {
         boolean transferring = before != null && !before.owner().equals(desired.owner());
         NetworkRegion after = null;
         if (kind != ClaimChangeType.DELETE) {
+            RegionState state = desired.state();
+            if (local && rules != null) {
+                if (rules.conflicts(kind, before == null ? null : before.state(), state)) throw error("INVALID_INPUT");
+                state = rules.forOperation(kind, state);
+            }
             long oldCharge = before == null || transferring ? 0 : before.state().bounds().area();
-            long area = desired.state().bounds().area();
+            long area = state.bounds().area();
             long increase = Math.max(0, area - oldCharge);
             if (change.enforcePoints() && increase > 0) {
                 if (totalPoints < 0) throw error("POINTS_UNAVAILABLE");
@@ -381,7 +443,6 @@ public final class ClaimStore {
             else number = before.number();
             String wgId = before == null ? newWgId(number) : before.wgId();
             long revision = before == null ? 1 : Math.addExact(before.revision(), 1);
-            RegionState state = desired.state();
             if (transferring && state.members().contains(desired.owner())) {
                 Set<UUID> members = new HashSet<>(state.members());
                 members.remove(desired.owner());
@@ -467,10 +528,28 @@ public final class ClaimStore {
             for (UUID id : candidates) {
                 int claims = update(c, "UPDATE twclaims_jobs SET status='RUNNING',boot=?,lease_until=" + EXPIRY + ",generation=generation+1 WHERE operation_id=? AND ((status='PENDING' AND ready_at<=" + NOW + ") OR (status='RUNNING' AND lease_until<=" + NOW + "))",
                         node.boot(), leaseSeconds, id);
-                if (claims == 1) leased.add(getJob(c, id, false));
+                if (claims == 1) leased.add(normalizeFirstLease(c, getJob(c, id, false)));
             }
             return List.copyOf(leased);
         });
+    }
+
+    private Job normalizeFirstLease(Connection c, Job job) throws SQLException {
+        NetworkRegion after = job.after();
+        if (rules == null || job.generation() != 1 || after == null) return job;
+        RegionState before = job.before() == null ? null : job.before().state();
+        String detail = job.detail();
+        if (rules.conflicts(ClaimChangeType.valueOf(job.kind()), before, after.state())) {
+            detail = CONFIG_CONFLICT;
+            update(c, "UPDATE twclaims_jobs SET detail=? WHERE operation_id=?", detail, job.operation());
+        } else {
+            RegionState state = rules.forOperation(ClaimChangeType.valueOf(job.kind()), after.state());
+            if (state == after.state()) return job;
+            after = after.withState(state);
+            update(c, "UPDATE twclaims_jobs SET after_json=? WHERE operation_id=?", encode(after), job.operation());
+        }
+        return new Job(job.operation(), job.kind(), job.actor(), job.before(), after, job.status(),
+                job.generation(), detail, job.enforcePoints());
     }
 
     private void collectDue(Connection c, String server, String status, String column, int limit, List<UUID> candidates) throws SQLException {
@@ -491,13 +570,18 @@ public final class ClaimStore {
     public void defer(Node node, Job job, String detail, int retrySeconds) {
         write(c -> {
             requireNode(c, node);
+            String reason = CONFIG_CONFLICT.equals(job.detail()) ? CONFIG_CONFLICT : detail(detail);
             if (update(c, "UPDATE twclaims_jobs SET status='PENDING',detail=?,boot=NULL,lease_until=NULL,ready_at=" + EXPIRY + " WHERE target_server=? AND operation_id=? AND boot=? AND generation=? AND status='RUNNING' AND lease_until>" + NOW,
-                    detail(detail), Math.max(1, retrySeconds), node.server(), job.operation(), node.boot(), job.generation()) != 1) throw error("JOB_LEASE_LOST");
+                    reason, Math.max(1, retrySeconds), node.server(), job.operation(), node.boot(), job.generation()) != 1) throw error("JOB_LEASE_LOST");
             return null;
         });
     }
 
     public Job finish(Node node, Job job, boolean applied, String detail) {
+        return finish(node, job, applied, detail, null);
+    }
+
+    Job finish(Node node, Job job, boolean applied, String detail, Map<String, String> confirmedFlags) {
         return write(c -> {
             requireNode(c, node);
             Job stored = getJob(c, job.operation(), true);
@@ -516,8 +600,14 @@ public final class ClaimStore {
                 if (before != null && (after == null || !before.owner().equals(after.owner()))) removeSlot(c, before);
                 if (after == null) saveClaim(c, tombstone(before), null);
                 else {
+                    if (confirmedFlags != null && !confirmedFlags.equals(after.state().flags())) {
+                        after = after.withState(after.state().withFlags(confirmedFlags));
+                        update(c, "UPDATE twclaims_jobs SET after_json=? WHERE operation_id=?", encode(after), stored.operation());
+                    }
                     update(c, "UPDATE twclaims_slots SET held_area=? WHERE owner_id=? AND claim_id=?", after.state().bounds().area(), after.owner(), after.id());
                     saveClaim(c, after, null);
+                    if (rules != null && (before == null || "CLEAR_FLAGS".equals(stored.kind())) && rules.hasDefaults(stored.after().state()))
+                        saveDefaults(c, after.id(), rules.profile());
                 }
             } else {
                 if (after != null && (before == null || !before.owner().equals(after.owner()))) removeSlot(c, after);

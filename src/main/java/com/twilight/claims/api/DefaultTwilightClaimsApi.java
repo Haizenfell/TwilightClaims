@@ -9,6 +9,7 @@ import com.twilight.claims.api.event.ClaimPreChangeEvent;
 import com.twilight.claims.command.claim.ClaimDeletionService;
 import com.twilight.claims.command.claim.ClaimListCommand;
 import com.twilight.claims.config.ClaimsConfig;
+import com.twilight.claims.config.ClaimRules;
 import com.twilight.claims.config.Messages;
 import com.twilight.claims.manager.ClaimManager;
 import com.twilight.claims.manager.ClaimOperations;
@@ -210,14 +211,18 @@ public final class DefaultTwilightClaimsApi implements TwilightClaimsApi, AutoCl
         checkThread();
         ProtectedRegion region = require(key).region();
         Objects.requireNonNull(flag, "flag");
-        return NetworkMarkers.NAME.equals(flag.getName()) ? Optional.empty() : Optional.ofNullable((T) freeze(region.getFlag(flag)));
+        return internal(flag) ? Optional.empty() : Optional.ofNullable((T) freeze(region.getFlag(flag)));
+    }
+
+    private static boolean internal(Flag<?> flag) {
+        return NetworkMarkers.NAME.equals(flag.getName()) || ClaimRules.FLAG_NAME.equals(flag.getName());
     }
 
     @Override public Map<Flag<?>, Object> getFlags(ClaimKey key) {
         checkThread();
         Map<Flag<?>, Object> flags = new HashMap<>();
         require(key).region().getFlags().forEach((flag, value) -> {
-            if (!NetworkMarkers.NAME.equals(flag.getName())) flags.put(flag, freeze(value));
+            if (!internal(flag)) flags.put(flag, freeze(value));
         });
         return Map.copyOf(flags);
     }
@@ -225,8 +230,8 @@ public final class DefaultTwilightClaimsApi implements TwilightClaimsApi, AutoCl
     @Override public <T> Claim setFlag(ClaimKey key, Flag<T> flag, T value) {
         checkThread();
         Objects.requireNonNull(flag, "flag");
-        if (flag.getName().equals(NetworkMarkers.NAME))
-            throw new ClaimOperationException(ClaimOperationException.Reason.INVALID_STATE, "Reserved network identity flag");
+        if (internal(flag))
+            throw new ClaimOperationException(ClaimOperationException.Reason.INVALID_STATE, "Reserved TwilightClaims flag");
         if (flag.getName().equals(BoundaryStyles.flag().getName())) {
             if (value == null) return resetBoundaryStyle(key);
             if (!(value instanceof String encoded)) throw new IllegalArgumentException("Boundary style flag must be a string");

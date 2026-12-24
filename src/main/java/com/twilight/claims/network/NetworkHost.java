@@ -102,7 +102,7 @@ final class NetworkHost implements AutoCloseable {
             hc.setInitializationFailTimeout(-1);
             pool=new HikariDataSource(hc);
         }
-        ClaimStore candidate=new ClaimStore(pool,config.queryTimeout());
+        ClaimStore candidate=new ClaimStore(pool,config.queryTimeout(),api.rules);
         candidate.initialize();
         ClaimStore.Node owner=candidate.bind(config.server(),dataset.dataset,boot,config.leaseSeconds());
         store=candidate;
@@ -183,36 +183,56 @@ final class NetworkHost implements AutoCloseable {
             }
         } catch (java.sql.SQLException e) { throw new IllegalStateException("BUDGET_RELAY_UNAVAILABLE",e); }
     }
+    private void reconcilePage(Pass p,List<NetworkRegion> rows,Map<UUID,ClaimStore.Observed> observations,boolean updated) {
+        List<RegionProjector.Stage> changed=main(() -> {
+            List<RegionProjector.Stage> result=new ArrayList<>();
+            if (worlds.get(p.world)!=p || !live()) throw new IllegalStateException("World or lease changed");
+            for (NetworkRegion row:rows) {
+                api.publish(row);
+                boolean pending=!"ACTIVE".equals(row.status()) && !"DELETED".equals(row.status());
+                if (pending) p.pending=true;
+                try {
+                    if (pending && !api.projector.needsBeforeRepair(row)) continue;
+                    NetworkRegion target=row;
+                    if (updated) {
+                        target=api.projector.preserveLaterEdits(row,observations.get(row.id()).region());
+                        if (target!=row) p.pending=true;
+                    } else if (!"DELETED".equals(row.status())) {
+                        var observed=api.projector.observe(row);
+                        observations.put(row.id(),observed);
+                        target=observed.region();
+                    }
+                    var stage=api.projector.reconcile(target);
+                    if (stage.needsFlush()) result.add(stage);
+                    else stage.committed();
+                } catch (RuntimeException failure) { p.failed=true; problem(failure); }
+            }
+            return result;
+        });
+        if (!changed.isEmpty()) try {
+            RegionProjector.flushBatch(changed);
+            main(() -> {
+                for (var stage : changed) try {
+                    stage.committed();
+                } catch (RuntimeException failure) { p.failed=true; problem(failure); }
+                return null;
+            });
+        } catch (RuntimeException failure) { p.failed=true; problem(failure); }
+    }
+
     private void refreshWorld(Pass p,ClaimStore data) {
         int pageSize=Math.min(config.batchSize(),100);
-        List<NetworkRegion> rows=data.hosted(config.server(),p.world,p.cursor,pageSize);
+        var rows=data.hostedPage(config.server(),p.world,p.cursor,pageSize);
         if (!rows.isEmpty()) {
-            List<RegionProjector.Stage> changed=main(() -> {
-                List<RegionProjector.Stage> result=new ArrayList<>();
-                if (worlds.get(p.world)!=p || !live()) throw new IllegalStateException("World or lease changed");
-                for (NetworkRegion row:rows) {
-                    api.publish(row);
-                    if (!Set.of("ACTIVE","DELETED").contains(row.status())) { p.pending=true; continue; }
-                    try {
-                        var stage=api.projector.reconcile(row);
-                        if (stage.needsFlush()) result.add(stage);
-                        else stage.committed();
-                    } catch (RuntimeException failure) { p.failed=true; problem(failure); }
-                }
-                return result;
-            });
-            if (!changed.isEmpty()) try {
-                RegionProjector.flushBatch(changed);
-                main(() -> {
-                    for (var stage : changed) try {
-                        stage.committed();
-                    } catch (RuntimeException failure) { p.failed=true; problem(failure); }
-                    return null;
-                });
-            } catch (RuntimeException failure) { p.failed=true; problem(failure); }
+            Map<UUID,ClaimStore.Observed> observations=new HashMap<>();
+            reconcilePage(p,rows.stream().map(ClaimStore.Hosted::region).toList(),observations,false);
+            if (!p.failed && live() && worlds.get(p.world)==p) {
+                var updated=data.applyRules(node,rows,observations);
+                if (!updated.isEmpty()) reconcilePage(p,updated,observations,true);
+            }
         }
         if (rows.size()==pageSize) {
-            p.cursor=rows.getLast().id();
+            p.cursor=rows.getLast().region().id();
             morePages=true;
             return;
         }
@@ -271,6 +291,11 @@ final class NetworkHost implements AutoCloseable {
         NetworkRegion row=job.after()==null?job.before():job.after();
         try {
             Pass p=worlds.get(row.world());
+            if (ClaimStore.CONFIG_CONFLICT.equals(job.detail())) {
+                data.finish(node,job,false,"INVALID_INPUT");
+                if (p!=null) p.next=0;
+                return;
+            }
             if (p==null || !p.scanned || !live()) {
                 data.defer(node,job,"WORLD_UNAVAILABLE",2);
                 return;
@@ -295,10 +320,10 @@ final class NetworkHost implements AutoCloseable {
             }
             long flushing = System.nanoTime();
             try { stage.flush(); } finally { writes.record(flushing); }
-            main(() -> { stage.verify(); return null; });
+            var confirmedFlags=main(stage::confirmedFlags);
             if (!live()) throw new IllegalStateException("NODE_LEASE_LOST");
             unresolved.put(job.operation(),stage);
-            var receipt = data.finish(node,job,true,"");
+            var receipt = data.finish(node,job,true,"",confirmedFlags);
             if (!"APPLIED".equals(receipt.status())) throw new IllegalStateException("Unexpected operation outcome: "+receipt.status());
             confirmations.record(start);
             if (job.after()==null) api.catalog.remove(new ClaimKey(row.world(),row.wgId()));

@@ -11,6 +11,7 @@ import com.twilight.claims.api.*;
 import com.twilight.claims.api.linked.*;
 import com.twilight.claims.api.linked.event.LinkedClaimChangedEvent;
 import com.twilight.claims.config.ClaimsConfig;
+import com.twilight.claims.config.ClaimRules;
 import com.twilight.claims.config.Messages;
 import com.twilight.claims.manager.ClaimManager;
 import com.twilight.claims.manager.ClaimOperations;
@@ -30,6 +31,7 @@ public final class DefaultLinkedClaimsApi implements LinkedClaimsApi,AutoCloseab
     private final TwilightClaims plugin;
     private final WGHook wg;
     private final ClaimOperations operations;
+    private final ClaimRules rules;
     private final RegionVisualizer visualizer;
     private final Messages messages;
     private final int defaultRadius;
@@ -39,6 +41,7 @@ public final class DefaultLinkedClaimsApi implements LinkedClaimsApi,AutoCloseab
     public DefaultLinkedClaimsApi(TwilightClaims plugin,WGHook wg,ClaimsConfig config,ClaimManager points,RegionVisualizer visualizer,Messages messages){
         this.plugin=plugin;this.wg=wg;this.operations=new ClaimOperations(wg,config,points);this.visualizer=visualizer;this.messages=messages;
         this.defaultRadius=config.getMinRadius();
+        this.rules=config.rules();
     }
     @Override public ClaimBounds initialBounds(Player actor,Integer radiusOverride){
         check();int radius=radiusOverride==null?defaultRadius:radiusOverride;
@@ -94,7 +97,13 @@ public final class DefaultLinkedClaimsApi implements LinkedClaimsApi,AutoCloseab
     }
     @Override public Claim create(LinkedClaimDefinition definition){
         check();RegionManager manager=manager(definition.worldId());ProtectedRegion existing=manager.getRegion(definition.regionId());
-        if(existing!=null){validateIdentity(requireBinding(existing,definition.worldId()).definition(),definition);return snapshot(definition.worldId(),existing);}
+        if(existing!=null){
+            validateIdentity(requireBinding(existing,definition.worldId()).definition(),definition);
+            if(rules.matches(existing))return snapshot(definition.worldId(),existing);
+            ProtectedCuboidRegion replacement=copy(existing,bounds(existing));
+            commit(definition.worldId(),existing,replacement);
+            return snapshot(definition.worldId(),replacement);
+        }
         validate(definition,null);
         ProtectedCuboidRegion created=new ProtectedCuboidRegion(definition.regionId(),min(definition.bounds()),max(definition.bounds()));
         apply(created,new LinkedRegions.Binding(definition,Set.of()));
@@ -106,7 +115,7 @@ public final class DefaultLinkedClaimsApi implements LinkedClaimsApi,AutoCloseab
         if(existing==null)throw failure(NOT_FOUND,"The linked claim is absent");
         var binding=requireBinding(existing,definition.worldId());validateIdentity(binding.definition(),definition);
         definition=definition.withBounds(bounds(existing));validate(definition,existing);
-        if(binding.definition().equals(definition)&&bounds(existing).equals(definition.bounds())&&matchesAccess(existing,binding))return snapshot(definition.worldId(),existing);
+        if(binding.definition().equals(definition)&&bounds(existing).equals(definition.bounds())&&matchesAccess(existing,binding)&&rules.matches(existing))return snapshot(definition.worldId(),existing);
         ProtectedCuboidRegion replacement=copy(existing,definition.bounds());apply(replacement,new LinkedRegions.Binding(definition,binding.manualMembers()));
         commit(definition.worldId(),existing,replacement);
         emit(LinkedClaimChangedEvent.Kind.UPDATED,binding.definition(),definition,null);return snapshot(definition.worldId(),replacement);
@@ -199,6 +208,7 @@ public final class DefaultLinkedClaimsApi implements LinkedClaimsApi,AutoCloseab
         if(changing)throw failure(INVALID_STATE,"Recursive linked claim mutation");changing=true;
         try{
             RegionManager manager=manager(worldId);String id=after==null?before.getId():after.getId();
+            if(after!=null)rules.apply(after);
             if(after==null)manager.removeRegion(id,RemovalStrategy.UNSET_PARENT_IN_CHILDREN);else manager.addRegion(after);
             try{
                 if(!wg.save(Bukkit.getWorld(worldId)))throw failure(SAVE_FAILED,"Could not persist linked claim");

@@ -1,12 +1,23 @@
-# TwilightClaims 2.2 API
+# TwilightClaims 2.3 API
 
-Java 26 / Paper 26.3. The plugin exposes the ordinary `TwilightClaimsApi` and the lightweight `LinkedClaimsApi` through Bukkit ServicesManager. Compile against `com.twilight:TwilightClaims:2.2.0:api` with scope `provided`; do not shade API classes. Install the full plugin JAR together with WorldEdit and WorldGuard.
+Java 26 / Paper 26.3. The plugin exposes the ordinary `TwilightClaimsApi` and the lightweight `LinkedClaimsApi` through Bukkit ServicesManager. Compile against `com.twilight:TwilightClaims:2.3.0:api` with scope `provided`; do not shade API classes. Install the full plugin JAR together with WorldEdit and WorldGuard.
 
 ```java
 LinkedClaimsApi api = Bukkit.getServicesManager().load(LinkedClaimsApi.class);
 ```
 
 Standalone and linked WorldGuard operations, policy registration, messages and visualization run on the server thread. The controller performs its SQL/network work asynchronously before or after these local calls. Local persistence follows the existing WorldGuard save mechanism.
+
+## Priority, default flags and administrator overrides
+
+The [claim settings](README.md#worldguard-priority-and-flags) apply to all creation routes. Existing API signatures are unchanged. `Claim.priority()` reports the effective region priority. `getFlag` and `getFlags` expose explicit WorldGuard values, so an unset flag can still have an inherited effect.
+
+- Personal and linked creation use `claim.priority` and the configured state flags. Repeat linked provisioning, roster synchronization, trust, transfer and geometry changes preserve individual WorldGuard flag edits, including unset values and group restrictions. The linked controller does not need to repeat those edits.
+- A conflicting `setPriority` or `setFlag` for a configured state flag raises `ClaimOperationException` with `INVALID_INPUT`. In network mode the equivalent operation returns `REJECTED` with detail `INVALID_INPUT`. Administrators can use WorldGuard directly for exceptions. Unconfigured flags remain editable through the API.
+- An explicit `clearFlags` or `CLEAR_FLAGS` resets the flags to configured defaults, including removal of overrides. It preserves the boundary style and internal identity. Submit an empty flag map for `CLEAR_FLAGS`.
+- Network `CREATE` uses the destination server's priority and configured flags. The host keeps other valid flags. A remote pending receipt can still show the submitted values. Read the confirmed result or use `find(id)` for the latest catalog state.
+- The host imports ordinary WorldGuard flag changes during its next reconciliation pass. A change to effective stored flags or priority advances the claim revision and the owner's catalog version without changing area usage. Previously completed operation receipts keep their original result. Re-read the claim before retrying a stale request. Only matching region identity, revision, owner, ACL, bounds, parent and boundary style permit an in-place flag import. A restored older WorldGuard revision is repaired from MariaDB.
+- Concurrent flag edits are merged into unrelated operations such as a resize. A conflicting flag edit, a full reset or deletion based on an outdated flag snapshot can be rejected with `CONFLICT`. Read the updated region and obtain a fresh decision before resubmitting those operations.
 
 ## Linked clan regions
 

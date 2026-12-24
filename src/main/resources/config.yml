@@ -1,5 +1,10 @@
 claim:
   min-radius: 5
+  priority: 1
+  flags:
+    fire-spread: ALLOW
+    pistons: ALLOW
+    lava-flow: ALLOW
 
 network:
   enabled: false
