@@ -1,12 +1,16 @@
-# TwilightClaims 2.3 API
+# TwilightClaims 2.4 API
 
-Java 26 / Paper 26.3. The plugin exposes the ordinary `TwilightClaimsApi` and the lightweight `LinkedClaimsApi` through Bukkit ServicesManager. Compile against `com.twilight:TwilightClaims:2.3.0:api` with scope `provided`; do not shade API classes. Install the full plugin JAR together with WorldEdit and WorldGuard.
+Java 26 / Paper 26.3 and 26.4.1. The plugin exposes the ordinary `TwilightClaimsApi` and the lightweight `LinkedClaimsApi` through Bukkit ServicesManager. Compile against `com.twilight:TwilightClaims:2.4.0:api` with scope `provided`. Keep the API classes in the provider JAR. Install the full plugin JAR together with WorldEdit and WorldGuard.
 
 ```java
 LinkedClaimsApi api = Bukkit.getServicesManager().load(LinkedClaimsApi.class);
 ```
 
 Standalone and linked WorldGuard operations, policy registration, messages and visualization run on the server thread. The controller performs its SQL/network work asynchronously before or after these local calls. Local persistence follows the existing WorldGuard save mechanism.
+
+## Player targets in 2.4
+
+The commands resolve an active target through TwilightIdentity. An explicit known offline UUID can be used for trust, and removal accepts a UUID already present on the claim. Use `/trustlist` to inspect those IDs. A displayed name can change. Integrations calling the claim APIs must verify the actor, permission and intended UUID themselves before submitting an action.
 
 ## Priority, default flags and administrator overrides
 

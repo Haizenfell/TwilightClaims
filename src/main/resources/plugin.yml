@@ -6,7 +6,7 @@ author: Haizenfell
 description: WorldGuard-based claim system.
 
 depend: [WorldGuard, WorldEdit]
-softdepend: [PlaceholderAPI, YourOwnVariables]
+softdepend: [TwilightIdentity, PlaceholderAPI, YourOwnVariables]
 
 commands:
   claimsnetwork:

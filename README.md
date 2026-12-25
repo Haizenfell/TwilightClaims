@@ -1,4 +1,8 @@
-# TwilightClaims
+# TwilightClaims 2.4.0
+
+Use an exact current name for a new trust or give a known UUID explicitly. `/trustlist` shows UUIDs so that a previous member can be removed unambiguously after a rename. The command rechecks the owner and selected region before writing. Run `mvn install` here before rebuilding TwilightClans.
+
+Build after `mvn install` in TwilightIdentity 1.0.0. Install the main provider JAR on every Paper server in the network. The `api` classifier is for compilation only.
 
 WorldGuard-based personal and clan regions for Java 26 and Paper 26.3. Build both artifacts with `mvn clean install` on JDK 26. Install `target/TwilightClaims-2.3.0.jar` alongside WorldEdit 7.4.6 and WorldGuard 7.0.20. The separate `-api.jar` is for compiling integrations.
 

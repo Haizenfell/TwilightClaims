@@ -38,7 +38,7 @@ public class TrustListOtherCommand {
         for (UUID uid : trusted) {
             OfflinePlayer op = Bukkit.getOfflinePlayer(uid);
             msg.send(player, "trust_list_entry",
-                    x -> x.replace("%player%", op.getName() == null ? "Unknown" : op.getName()));
+                    x -> x.replace("%player%", TrustTargetResolver.member(op.getName(), uid)));
         }
     }
 }

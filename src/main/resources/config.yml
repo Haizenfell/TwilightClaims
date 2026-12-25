@@ -139,8 +139,8 @@ messages:
   claimtool_give_stick: "&9[⚐] You received the &9Claim stick"
   only_players: "&c[⚐] This command is for players only"
 
-  trust_usage: "&9[⚐]&7 Usage: &9/%label% &e<player>"
-  trust_not_found: "&c[⚐] Player &e%player% &cnot found!"
+  trust_usage: "&9[⚐]&7 Usage: &9/%label% &e<online player or UUID>"
+  trust_not_found: "&c[⚐] &7Could not verify &e%player%&7. Use the full online name or a known UUID."
   trust_list_entry: "&7- &e%player%"
 
   region_create_conflict: "&c[⚐] Cannot create a claim — it overlaps with %owner%&c's %region%!"
